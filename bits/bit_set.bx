@@ -4,6 +4,9 @@
 
 import bits.words.{FULL, count_ones, first_ones, highest, lowest}
 
+// The first number that a BitSet refuses, unless it's told another: 2 MB full.
+let LIMIT = 16_777_216
+
 /*
   A set of whole numbers from 0 up, in one bit each: which seats are taken, which days
   have a sale, what a user may do. A million numbers take 125 KB, where a Set takes 40
@@ -15,10 +18,11 @@ import bits.words.{FULL, count_ones, first_ones, highest, lowest}
 
   The room it takes depends on the largest number, not on how many there are. `limit`
   is the first number it refuses, so that a number from outside can't fill the memory:
-  adding one stops the program. Ask fits() first.
+  adding one stops the program. Ask fits() first. It's 16,777,216 (2 MB) unless you say
+  another: BitSet(limit: 4_000_000_000).
 */
 type BitSet {
-  limit: Int = 4_294_967_296
+  limit: Int = LIMIT
   words: List[Int] = []
   count: Int = 0
 
@@ -27,9 +31,7 @@ type BitSet {
 
   fn of(numbers: List[Int]) -> BitSet {
     var out = BitSet()
-    for n in numbers {
-      out.add(n)
-    }
+    out.add_all(numbers)
     out
   }
 
@@ -42,7 +44,7 @@ type BitSet {
 
   // From to_bytes(): bit 0 of the first byte is the number 0.
   fn from_bytes(data: Bytes) -> BitSet {
-    var out = BitSet(limit: data.len() * 8 > 4_294_967_296 ? data.len() * 8 : 4_294_967_296)
+    var out = BitSet(limit: data.len() * 8 > LIMIT ? data.len() * 8 : LIMIT)
     var word = 0
     for i in 0..data.len() {
       word = word | (data.byte(i) << ((i & 7) * 8))
@@ -76,19 +78,32 @@ type BitSet {
 
   // Adds a number. One that's already there changes nothing.
   var fn add(self, n: Int) {
-    self.make_room(n)
+    if n < 0 or n >> 6 >= self.words.len() or n >= self.limit {
+      self.make_room(n)
+    }
     let word = self.words[n >> 6]
-    let more = word | (1 << (n & 63))
-    if more != word {
-      self.words[n >> 6] = more
+    let bit = 1 << (n & 63)
+    if word & bit == 0 {
+      self.words[n >> 6] = word | bit
       self.count += 1
+    }
+  }
+
+  var fn add_all(self, numbers: List[Int]) {
+    for n in numbers {
+      self.add(n)
     }
   }
 
   // Removes a number. One that isn't there changes nothing.
   var fn remove(self, n: Int) {
-    if self.has(n) {
-      self.words[n >> 6] = self.words[n >> 6] ^ (1 << (n & 63))
+    if n < 0 or n >> 6 >= self.words.len() {
+      return
+    }
+    let word = self.words[n >> 6]
+    let bit = 1 << (n & 63)
+    if word & bit != 0 {
+      self.words[n >> 6] = word ^ bit
       self.count -= 1
     }
   }
@@ -148,15 +163,7 @@ type BitSet {
 
   // All the numbers, the smallest first.
   fn items(self) -> List[Int] {
-    var out: List[Int] = []
-    for i in 0..self.words.len() {
-      var word = self.words[i]
-      while word != 0 {
-        out.push(i * 64 + lowest(word))
-        word = word & (word -% 1)
-      }
-    }
-    out
+    numbers_of(self.words, self.count)
   }
 
   // The set in bytes, to keep or to send. from_bytes() goes back.
@@ -347,6 +354,21 @@ type BitSet {
       self.words.push(0)
     }
   }
+}
+
+// The numbers of the bits that are on. (Apart from the type, it's compiled as one tight loop.)
+private fn numbers_of(words: List[Int], count: Int) -> List[Int] {
+  var out = List.filled(count, 0)
+  var at = 0
+  for i in 0..words.len() {
+    var word = words[i]
+    while word != 0 {
+      out[at] = i * 64 + lowest(word)
+      at += 1
+      word = word & (word -% 1)
+    }
+  }
+  out
 }
 
 // The bits of word `i` that stand for the numbers from `a` up to `b`.

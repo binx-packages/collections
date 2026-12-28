@@ -45,28 +45,30 @@ type PriorityQueue[K: Key, P: Sortable[P]] {
 
   // The priority of something that waits.
   fn priority(self, key: K) -> P? {
-    match self.slots[key] {
-      some(slot) -> self.priorities[slot]
-      none -> none
+    // (`?? -1` doesn't make an optional of the slot, as a `match` does.)
+    let slot = self.slots[key] ?? -1
+    if slot < 0 {
+      return none
     }
+    self.priorities[slot]
   }
 
   // ---------------------------------------------------------------- the first
 
   // What goes before all the others.
   fn first(self) -> K? {
-    match self.heap.first() {
-      some(slot) -> self.keys_at[slot]
-      none -> none
+    if self.heap.len() == 0 {
+      return none
     }
+    self.keys_at[self.heap[0]]
   }
 
   // The same with its priority, which is the entry's value.
   fn first_entry(self) -> Entry[K, P]? {
-    match self.heap.first() {
-      some(slot) -> Entry(self.keys_at[slot], self.priorities[slot])
-      none -> none
+    if self.heap.len() == 0 {
+      return none
     }
+    Entry(self.keys_at[self.heap[0]], self.priorities[self.heap[0]])
   }
 
   // Removes the first. When nothing waits it does nothing.
@@ -80,32 +82,28 @@ type PriorityQueue[K: Key, P: Sortable[P]] {
 
   // Adds something, or gives it another priority. It keeps its turn among equals.
   var fn put(self, key: K, priority: P) {
-    match self.slots[key] {
-      some(slot) -> {
-        self.priorities[slot] = priority
-        self.settle(self.places[slot])
-      }
-      none -> {
-        let slot = self.keys_at.len()
-        self.slots[key] = slot
-        self.keys_at.push(key)
-        self.priorities.push(priority)
-        self.arrivals.push(self.next_arrival)
-        self.next_arrival += 1
-        self.heap.push(slot)
-        self.places.push(slot)
-        self.settle(slot)
-      }
+    var slot = self.slots[key] ?? -1
+    if slot >= 0 {
+      self.priorities[slot] = priority
+      self.settle(self.places[slot])
+      return
     }
+    slot = self.keys_at.len()
+    self.slots[key] = slot
+    self.keys_at.push(key)
+    self.priorities.push(priority)
+    self.arrivals.push(self.next_arrival)
+    self.next_arrival += 1
+    self.heap.push(slot)
+    self.places.push(slot)
+    self.settle(slot)
   }
 
   // Adds something, or changes its priority only when that brings it forward: the shortest way so far.
   var fn put_if_sooner(self, key: K, priority: P) {
-    match self.slots[key] {
-      some(slot) -> if self.sooner(priority, self.priorities[slot]) {
-        self.put(key, priority)
-      }
-      none -> self.put(key, priority)
+    let slot = self.slots[key] ?? -1
+    if slot < 0 or self.sooner(priority, self.priorities[slot]) {
+      self.put(key, priority)
     }
   }
 
@@ -186,10 +184,21 @@ type PriorityQueue[K: Key, P: Sortable[P]] {
 
   // Does slot `a` go before slot `b`?
   private fn goes_first(self, a: Int, b: Int) -> Bool {
-    if self.sooner(self.priorities[a], self.priorities[b]) {
-      return true
+    // Written out for both orders: handing `order` on to sooner() takes longer.
+    match self.order {
+      some(f) -> {
+        if f(self.priorities[a], self.priorities[b]) {
+          return true
+        }
+        self.arrivals[a] < self.arrivals[b] and not f(self.priorities[b], self.priorities[a])
+      }
+      none -> {
+        if self.priorities[a].before(self.priorities[b]) {
+          return true
+        }
+        self.arrivals[a] < self.arrivals[b] and not self.priorities[b].before(self.priorities[a])
+      }
     }
-    self.arrivals[a] < self.arrivals[b] and not self.sooner(self.priorities[b], self.priorities[a])
   }
 
   private var fn set_place(self, slot: Int, place: Int) {

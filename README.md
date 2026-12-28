@@ -20,6 +20,7 @@ fn main() {
 - **Named like BinX's own.** What a List and a Map call `len`, `has`, `push`, `first`, `keys`, these call the same.
 - **Values, like a List.** A copy is a copy, and costs nothing until one of the two changes.
 - **Changes are made in place.** One change costs the same few steps among a thousand entries or a million, and [a test](tests/cost_test.bx) keeps it so.
+- **They go in your types.** `prices: SortedMap[String, Int] = SortedMap()` is a field like any other.
 - **Own order, own types.** Sorted structures take numbers, texts, times, and any type of yours that says which of two goes first.
 
 ## Installing
@@ -413,14 +414,23 @@ seats.count_between(0, 3)                       // 2
 |---|---|
 | `BitSet.of(numbers)`, `BitSet.between(a, b)` | `b` is left out, as in `a..b` |
 | `len()`, `has(n)`, `items()`, `first()`, `last()` | |
-| `add(n)`, `remove(n)`, `flip(n)`, `add_range(a, b)`, `remove_range(a, b)`, `clear()` | |
+| `add(n)`, `add_all(numbers)`, `remove(n)`, `flip(n)`, `add_range(a, b)`, `remove_range(a, b)`, `clear()` | |
 | `next(n)`, `previous(n)`, `next_free(n)` | the nearest one from `n` on, `n` included |
 | `count_between(a, b)` | |
 | `union`, `intersect`, `diff`, `symmetric_diff`, `has_all`, `has_any`, `same_as` | as in a [Set](#set), 64 numbers at a time |
 | `to_bytes()`, `BitSet.from_bytes(data)` | to keep it in a file; number 0 is the lowest bit of the first byte |
 | `fits(n)`, `limit` | see below |
 
-It takes as much memory as its largest number needs: one number, 4 billion, takes 500 MB. So a number that comes from outside is checked first with `fits(n)`. `BitSet(limit: 1_000)` takes 0 to 999, and adding another number stops the program. The usual limit is 4,294,967,296.
+It takes as much memory as its largest number needs: 16 million alone takes 2 MB. So it has a limit, 16,777,216 unless you say another, and adding a number outside it stops the program. Ask `fits(n)` first about one that comes from outside.
+
+```binx
+let small = BitSet(limit: 1_000)
+small.fits(999)                                 // true
+small.fits(1_000)                               // false
+var large = BitSet(limit: 4_000_000_000)        // up to 500 MB
+large.add_all([3, 70_000_000])
+large.last()                                    // 70000000
+```
 
 ## RadixTree
 
@@ -511,7 +521,6 @@ json.encode(to_map(sorted(read)))               // {"cookie":225,"tea":275}
 
 ## Limits
 
-- **A type of yours can't have a `SortedMap`, `SortedSet`, `Heap` or `PriorityQueue` in a field yet.** BinX 0.1 reads the fields of a type before it knows which types implement `Sortable`, and says that `String` doesn't. In variables, parameters and results they work, and all the others work in fields too.
 - **Nothing takes out and gives back in one call**, as `pop` does: a method that changes a value can't have a result in BinX. Ask `first()`, then `remove_first()`.
 - **No `[]` on them, and no `for`**: BinX keeps both for its own types. Use `get` and `at`, and `for e in map.entries()`.
 - **No `smallvec`** (a list that keeps a few items without asking for memory): a package can't choose where BinX keeps a list.
@@ -527,35 +536,35 @@ Nanoseconds for each entry, on an Apple M1 (macOS 27.4), beside the same work in
 
 | | BinX | Go | Rust |
 |---|---|---|---|
-| **Sorted map**, numbers: insert | 140 / 295 | 77 / 225 | **43 / 144** |
-| find | 65 / 241 | 63 / 277 | **22 / 164** |
-| walk (`fold`) | 2.6 / 5.8 | 2.6 / **4.6** | **1.2** / 5.8 |
-| remove | 117 / 301 | 75 / 269 | **34 / 171** |
-| insert, keys in order | 47 / **53** | 40 / 83 | **36** / 59 |
-| **Sorted map**, texts: insert | 308 / 970 | 120 / 566 | **100 / 468** |
-| find | 237 / 1001 | 85 / 748 | **66 / 500** |
-| walk (`fold`) | 4.2 / 23 | **3.1 / 6.5** | 3.7 / 15 |
-| remove | 269 / 933 | 108 / 569 | **88 / 457** |
-| **IndexedMap**: insert | 35 / 43 | 71 / 101 | **31 / 41** |
-| find | 25 / 45 | 9.4 / 34 | **7.2 / 22** |
-| `swap_remove` | 38 / 62 | | **16 / 40** |
-| `remove`, the others stay in order | 66 / 113 | | not run: `shift_remove` moves all |
-| **Heap**: push all, then pop all | 97 / 157 | 117 / 220 | **14 / 62** |
-| **PriorityQueue**: push, change, pop | 469 / 1585 | | **108 / 758** |
-| **Deque**: push, then front to back | 32 / 32 | 11 / 10 | **2.7 / 3.8** |
-| **BitSet**: add, then walk | 17 / 17 | 6.8 / 7.6 | **1.3 / 2.6** |
-| **Slab**: add, get, remove | 41 / 44 | | **3.2 / 4.4** |
-| **RadixTree**: insert | **368 / 1146** | 462 / 1474 | |
-| find | 141 / 736 | **95 / 576** | |
-| longest prefix | 186 / 884 | **93 / 566** | |
+| **Sorted map**, numbers: insert | 125 / 289 | 78 / 257 | **40 / 161** |
+| find | 56 / 262 | 62 / 274 | **23 / 175** |
+| walk (`fold`) | 2.7 / 6.1 | 2.5 / **4.8** | **1.3** / 5.8 |
+| remove | 111 / 284 | 75 / 274 | **34 / 177** |
+| insert, keys in order | 42 / **50** | 41 / 87 | **36** / 62 |
+| **Sorted map**, texts: insert | 297 / 981 | 124 / 580 | **103 / 505** |
+| find | 237 / 1004 | 85 / 652 | **63 / 532** |
+| walk (`fold`) | 4.4 / 23 | **2.9 / 6.4** | 4.1 / 16 |
+| remove | 271 / 1030 | 110 / 649 | **93 / 509** |
+| **IndexedMap**: insert | 35 / **46** | 74 / 130 | **31 / 46** |
+| find | 17 / 36 | 9.5 / 38 | **7.2 / 24** |
+| `swap_remove` | 38 / 60 | | **16 / 44** |
+| `remove`, the others stay in order | 67 / 117 | | not run: `shift_remove` moves all |
+| **Heap**: push all, then pop all | 101 / 162 | 119 / 266 | **14 / 66** |
+| **PriorityQueue**: push, change, pop | 426 / 1575 | | **110 / 824** |
+| **Deque**: push, then front to back | 30 / 31 | 11 / 11 | **2.7 / 3.7** |
+| **BitSet**: add, then walk | 9.9 / 10 | 7.1 / 8.7 | **1.3 / 2.7** |
+| **Slab**: add, get, remove | 43 / 46 | | **3.2 / 4.6** |
+| **RadixTree**: insert | **379 / 1263** | 475 / 1664 | |
+| find | 146 / 775 | **95 / 610** | |
+| longest prefix | 192 / 924 | **94 / 576** | |
 
 What a million entries take, number to number: a `SortedMap` 33 bytes for each (Go 25, Rust 27), an `IndexedMap` 57 (Go 62, Rust 63). A `RadixTree` with keys like `order-88172645463325252` takes 164, with the keys. For BinX that's what the program's memory grew by; Go and Rust count what they asked for.
 
-So Rust is the quickest nearly everywhere, by 1.5 to 4 times on sorted maps and up to 13 times on the smallest steps, like those of a Deque or a BitSet. Three things cost here: an answer that may be `none` asks for a little memory (about 10 ns), the compiler doesn't optimize generic code as a whole yet, and a text is held and let go around each comparison. Building with `--like-c`, which leaves the checks out, changes less than the noise.
+So Rust is the quickest nearly everywhere, by 1.5 to 4 times on sorted maps and up to 13 times on the smallest steps, like those of a Slab or a Deque. Beside Go, numbers come out about even, and texts and the Deque take 2 to 3 times longer. Three things cost here: an answer that may be `none` asks for a little memory (about 9 ns), a method that changes something takes about 6 ns where Go writes it into the loop, and a text is held and let go around each comparison. Building with `--like-c`, which leaves the checks out, changes less than the noise.
 
 What was compared: google/btree 1.1.3, gods 2.0.0-alpha, container/heap, gammazero/deque 1.2.6, bits-and-blooms/bitset 1.30.3, go-immutable-radix 2.1.0 (in one transaction); Rust's `BTreeMap`, `BinaryHeap` and `VecDeque`, indexmap 2, priority-queue 2, fixedbitset 0.5, slab 0.4. The keys are the same numbers at random in the three. `PriorityQueue` does more than Rust's: equals come out in the order they came in.
 
-The numbers are the best of 3 short runs, on a computer that was doing other work (a load of 3 to 10). To run them:
+The numbers are the best of 3 short runs, on a computer that was doing other work (a load of 7 to 15). To run them:
 
 ```sh
 binx run bench/collections_bench.bx
@@ -566,7 +575,7 @@ cd bench/rust && cargo run --release
 
 ## Tests
 
-`./test.sh` runs them, with every line of the package required to run. Each structure goes through thousands of random changes, the same ones each time, beside a plain List or Map that does the same the slow way, and they must agree at every step; the trees are also checked inside. [cost_test.bx](tests/cost_test.bx) makes 10,000 changes to structures of 300,000 entries, and fails when one of them copies the rest.
+`./test.sh` runs them, with every line of the package required to run. Each structure goes through thousands of random changes, the same ones each time, beside a plain List or Map that does the same the slow way, and they must agree at every step; the trees are also checked inside. [cost_test.bx](tests/cost_test.bx) makes the same changes to 5,000 entries and to 300,000, and fails when the large one takes much longer: a sign that each change copies the rest.
 
 `examples/montreal.bx` is a program with all of them:
 

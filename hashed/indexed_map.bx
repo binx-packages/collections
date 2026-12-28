@@ -54,19 +54,21 @@ type IndexedMap[K: Key, V] {
   }
 
   fn get(self, key: K) -> V? {
-    match self.slots[key] {
-      some(slot) -> self.slot_values[slot]
-      none -> none
+    // (`?? -1` doesn't make an optional of the slot, as a `match` does.)
+    let slot = self.slots[key] ?? -1
+    if slot < 0 {
+      return none
     }
+    self.slot_values[slot]
   }
 
   // Adds the key at the end, or replaces its value where it is.
   var fn put(self, key: K, value: V) {
-    match self.slots[key] {
-      some(slot) -> {
-        self.slot_values[slot] = value
-      }
-      none -> self.push(key, value)
+    let slot = self.slots[key] ?? -1
+    if slot < 0 {
+      self.push(key, value)
+    } else {
+      self.slot_values[slot] = value
     }
   }
 
@@ -145,27 +147,24 @@ type IndexedMap[K: Key, V] {
   }
 
   var fn remove_first(self) {
-    match self.key_at(0) {
-      some(k) -> self.remove(k)
-      none -> {}
+    if self.len() > 0 {
+      self.remove(self.slot_keys[self.slot_at(0)])
     }
   }
 
   var fn remove_last(self) {
-    match self.key_at(self.len() - 1) {
-      some(k) -> self.remove(k)
-      none -> {}
+    if self.len() > 0 {
+      self.remove(self.slot_keys[self.slot_at(self.len() - 1)])
     }
   }
 
   // Makes an entry the last one, as if it had been removed and added again.
   var fn move_to_end(self, key: K) {
-    match self.get(key) {
-      some(value) -> {
-        self.remove(key)
-        self.push(key, value)
-      }
-      none -> {}
+    let slot = self.slots[key] ?? -1
+    if slot >= 0 {
+      let value = self.slot_values[slot]
+      self.remove(key)
+      self.push(key, value)
     }
   }
 
@@ -189,10 +188,11 @@ type IndexedMap[K: Key, V] {
 
   // Which number a key has, from 0.
   fn position(self, key: K) -> Int? {
-    match self.slots[key] {
-      some(slot) -> self.marks.words.len() == 0 ? slot : self.marks.before(slot)
-      none -> none
+    let slot = self.slots[key] ?? -1
+    if slot < 0 {
+      return none
     }
+    self.marks.words.len() == 0 ? slot : self.marks.before(slot)
   }
 
   /*

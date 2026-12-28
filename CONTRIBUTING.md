@@ -21,13 +21,16 @@ BinX copies a value when it changes while somebody else holds it. These work in 
 - `self.items[i].keys.push(key)`, and other changes through a path of fields and places
 - `self.items = changed(self.items, ...)`, where `changed` starts with `var out = items`
 - `f(self.items.remove_at(i))`, which gives `f` the only copy
+- `var list = self.held[key] ?? []`, a change, and `self.held[key] = list`, for a Map's value or a List's item
 
 These copy everything, at each change:
 
-- `var items = self.items`, a change, and `self.items = items`
+- `var items = self.items`, a change, and `self.items = items`, for a whole field (with `self.items = []` right after the first, it's in place)
 - `let item = self.items[i]`, and `self.items[i] = f(item)`, when `item` holds a list
 
 The answers are right in both, so only `cost_test.bx` sees the difference.
+
+Two habits save time in the small functions: `self.slots[key] ?? -1` instead of a `match`, which makes an optional, and an `order` that is asked for once in a function instead of being handed on.
 
 For anything bigger than a fix, open an issue first. One pull request per change.
 

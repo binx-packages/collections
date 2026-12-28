@@ -20,6 +20,7 @@ type Table implements Sortable[Table] {
 
 // A type of yours can hold them, as it holds a List.
 type Cafe {
+  prices: SortedMap[String, Int] = SortedMap()
   line: Deque[String] = Deque()
   regulars: Set[String] = Set()
 
@@ -44,17 +45,17 @@ fn main() -> ! {
 
 fn the_menu() -> ! {
   print("The menu")
-  var prices: SortedMap[String, Int] = SortedMap()
-  prices.put("latte", 525)
-  prices.put("croissant", 350)
-  prices.put("mocha", 600)
-  prices.put("bagel", 300)
-  prices.change("latte", 0, fn(cents) => cents + 25)
-  for e in prices.entries() {
+  var cafe = Cafe()
+  cafe.prices.put("latte", 525)
+  cafe.prices.put("croissant", 350)
+  cafe.prices.put("mocha", 600)
+  cafe.prices.put("bagel", 300)
+  cafe.prices.change("latte", 0, fn(cents) => cents + 25)
+  for e in cafe.prices.entries() {
     print("  {e.key}: {e.value}")
   }
-  print("  from c to m: {prices.from("c").before("m").keys().join(", ")}")
-  print("  as JSON: {json.encode(to_map(prices))}")
+  print("  from c to m: {cafe.prices.from("c").before("m").keys().join(", ")}")
+  print("  as JSON: {json.encode(to_map(cafe.prices))}")
 
   let read: Map[String, Int] = json.decode('{"tea":275,"cookie":225}')?
   print("  read from JSON, and sorted: {sorted(read).keys().join(", ")}")

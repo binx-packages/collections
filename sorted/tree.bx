@@ -68,11 +68,13 @@ type Tree[K, V] {
 
   // The leaf at the end of a path.
   fn leaf_on(self, path: Int) -> Int {
+    let bits = self.bits
+    let wide = 1 << bits
     var id = self.root
-    var shift = self.bits * self.levels
+    var shift = bits * self.levels
     while shift > 0 {
-      shift -= self.bits
-      id = self.kids[id * self.stride() + ((path >> shift) & (self.width() - 1))]
+      shift -= bits
+      id = self.kids[id * (wide + 1) + ((path >> shift) & (wide - 1))]
     }
     id
   }
@@ -219,16 +221,6 @@ type Tree[K, V] {
     }
   }
 
-  // The key of the last entry: there must be one.
-  fn last_key(self) -> K {
-    self.keys[self.last][self.keys[self.last].len() - 1]
-  }
-
-  // Is there room in the last leaf?
-  fn has_room_at_end(self) -> Bool {
-    self.count > 0 and self.keys[self.last].len() < self.width()
-  }
-
   // Adds an entry after all the others, when there's room.
   var fn add_last(self, key: K, value: V) {
     self.keys[self.last].push(key)
@@ -265,11 +257,13 @@ type Tree[K, V] {
   }
 
   var fn add_to_counts(self, path: Int, n: Int) {
+    let bits = self.bits
+    let wide = 1 << bits
     var id = self.root
-    var shift = self.bits * self.levels
+    var shift = bits * self.levels
     while shift > 0 {
-      shift -= self.bits
-      let slot = id * self.stride() + ((path >> shift) & (self.width() - 1))
+      shift -= bits
+      let slot = id * (wide + 1) + ((path >> shift) & (wide - 1))
       self.counts[slot] += n
       id = self.kids[slot]
     }
@@ -571,6 +565,30 @@ fn way_down[K: Sortable[K]](
   path
 }
 
+// The leaf at the end of that way, for those that only read.
+fn leaf_down[K: Sortable[K]](
+  lows: List[K],
+  kids: List[Int],
+  sizes: List[Int],
+  root: Int,
+  levels: Int,
+  bits: Int,
+  key: K
+) -> Int {
+  var id = root
+  for _level in 0..levels {
+    var low = id * ((1 << bits) + 1)
+    var n = sizes[id] - 1
+    while n > 0 {
+      let half = (n + 1) / 2
+      low += key.before(lows[low + half]) ? 0 : half
+      n -= half
+    }
+    id = kids[low]
+  }
+  id
+}
+
 // An order of the caller's.
 fn way_with[K, V](t: Tree[K, V], order: fn(K, K) -> Bool, key: K) -> Int {
   var id = t.root
@@ -634,14 +652,31 @@ fn holds[K: Sortable[K]](keys: List[K], order: (fn(K, K) -> Bool)?, at: Int, key
 
 // ================================================================ reading and changing by key
 
+/*
+  Each of these has two halves that do the same: one asks the caller's `order`, and the
+  other, for the natural order, is written out. A fifth of the time went to handing
+  `order` from function to function.
+*/
+
 fn value_of[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K) -> V? {
   if t.count == 0 {
     return none
   }
-  let leaf = t.leaf_on(way(t, order, key))
-  let at = place_of(t.keys[leaf], order, key)
-  if holds(t.keys[leaf], order, at, key) {
-    return t.values[leaf][at]
+  match order {
+    some(f) -> {
+      let leaf = t.leaf_on(way_with(t, f, key))
+      let at = place_with(t.keys[leaf], f, key)
+      if at < t.keys[leaf].len() and not f(key, t.keys[leaf][at]) {
+        return t.values[leaf][at]
+      }
+    }
+    none -> {
+      let leaf = leaf_down(t.lows, t.kids, t.sizes, t.root, t.levels, t.bits, key)
+      let at = place_in(t.keys[leaf], key)
+      if at < t.keys[leaf].len() and not key.before(t.keys[leaf][at]) {
+        return t.values[leaf][at]
+      }
+    }
   }
   none
 }
@@ -650,8 +685,18 @@ fn has_key[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K)
   if t.count == 0 {
     return false
   }
-  let leaf = t.leaf_on(way(t, order, key))
-  holds(t.keys[leaf], order, place_of(t.keys[leaf], order, key), key)
+  match order {
+    some(f) -> {
+      let leaf = t.leaf_on(way_with(t, f, key))
+      let at = place_with(t.keys[leaf], f, key)
+      at < t.keys[leaf].len() and not f(key, t.keys[leaf][at])
+    }
+    none -> {
+      let leaf = leaf_down(t.lows, t.kids, t.sizes, t.root, t.levels, t.bits, key)
+      let at = place_in(t.keys[leaf], key)
+      at < t.keys[leaf].len() and not key.before(t.keys[leaf][at])
+    }
+  }
 }
 
 // How many entries go before `key`. With `through`, `key` itself counts too.
@@ -665,23 +710,48 @@ fn rank_of[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K,
   t.entries_before(path) + at + (through and holds(t.keys[leaf], order, at, key) ? 1 : 0)
 }
 
-// `t = with(t, ...)` changes the tree in place: nothing is copied.
+/*
+  `t = with(t, ...)` changes the tree in place: nothing is copied.
+
+  Keys often arrive in order: a look at the last one saves the search.
+*/
 fn with[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, width: Int, key: K, value: V) -> Tree[K, V] {
   var out = t
-
-  // Keys often arrive in order: a look at the last one saves the search.
-  if out.has_room_at_end() and goes_before(order, out.last_key(), key) {
-    out.add_last(key, value)
+  if out.count == 0 {
+    out.start(width)
+    out.add(0, out.root, 0, key, value)
     return out
   }
-  out.start(width)
-  let path = way(out, order, key)
-  let leaf = out.leaf_on(path)
-  let at = place_of(out.keys[leaf], order, key)
-  if holds(out.keys[leaf], order, at, key) {
-    out.values[leaf][at] = value
-  } else {
-    out.add(path, leaf, at, key, value)
+  let end = out.keys[out.last].len()
+  match order {
+    some(f) -> {
+      if end < 1 << out.bits and f(out.keys[out.last][end - 1], key) {
+        out.add_last(key, value)
+        return out
+      }
+      let path = way_with(out, f, key)
+      let leaf = out.leaf_on(path)
+      let at = place_with(out.keys[leaf], f, key)
+      if at < out.keys[leaf].len() and not f(key, out.keys[leaf][at]) {
+        out.values[leaf][at] = value
+      } else {
+        out.add(path, leaf, at, key, value)
+      }
+    }
+    none -> {
+      if end < 1 << out.bits and out.keys[out.last][end - 1].before(key) {
+        out.add_last(key, value)
+        return out
+      }
+      let path = way_down(out.lows, out.kids, out.sizes, out.root, out.levels, out.bits, key)
+      let leaf = out.leaf_on(path)
+      let at = place_in(out.keys[leaf], key)
+      if at < out.keys[leaf].len() and not key.before(out.keys[leaf][at]) {
+        out.values[leaf][at] = value
+      } else {
+        out.add(path, leaf, at, key, value)
+      }
+    }
   }
   out
 }
@@ -691,11 +761,23 @@ fn without[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K)
   if out.count == 0 {
     return out
   }
-  let path = way(out, order, key)
-  let leaf = out.leaf_on(path)
-  let at = place_of(out.keys[leaf], order, key)
-  if holds(out.keys[leaf], order, at, key) {
-    out.remove(path, leaf, at)
+  match order {
+    some(f) -> {
+      let path = way_with(out, f, key)
+      let leaf = out.leaf_on(path)
+      let at = place_with(out.keys[leaf], f, key)
+      if at < out.keys[leaf].len() and not f(key, out.keys[leaf][at]) {
+        out.remove(path, leaf, at)
+      }
+    }
+    none -> {
+      let path = way_down(out.lows, out.kids, out.sizes, out.root, out.levels, out.bits, key)
+      let leaf = out.leaf_on(path)
+      let at = place_in(out.keys[leaf], key)
+      if at < out.keys[leaf].len() and not key.before(out.keys[leaf][at]) {
+        out.remove(path, leaf, at)
+      }
+    }
   }
   out
 }

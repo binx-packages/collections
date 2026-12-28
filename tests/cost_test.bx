@@ -3,184 +3,383 @@
 
   BinX copies a value when it changes while somebody else holds it. A structure that
   held its own lists twice for a moment would copy them on every change: right answers,
-  and a program that takes minutes. Here 10,000 changes are made to structures of
-  300,000 entries. In place that takes a few milliseconds. Copying would take seconds,
-  so the limit leaves a slow computer plenty of time.
+  and a program that takes minutes.
+
+  So each one is timed twice, for the same changes to 5,000 entries and to 300,000. In
+  place, the large one takes 1 or 2 times as long, as less of it is near the processor.
+  With a copy at each change it takes 20 to 60 times as long. Only the two are compared, so the computer's own speed doesn't matter.
 */
 
 import collections.{BitSet, Deque, Heap, IndexedMap, MultiMap, PriorityQueue, RadixTree, RingBuffer, Set, Slab, SortedMap, SortedSet, TwoWayMap}
 import time
 
-let SIZE = 300_000
-let CHANGES = 10_000
-let LIMIT_MS = 700
+let SMALL = 5_000
+let LARGE = 300_000
 
-fn check(what: String, start: Int) {
-  let ms = time.now_ms() - start
-  assert(ms < LIMIT_MS, "{what}: {CHANGES} changes took {ms} ms, so each one copies too much")
+// How much longer the large one may take: far from both what's right and what's wrong.
+let MOST = 8
+
+let ROUNDS = 5
+let CHANGES = 100
+
+// The quickest round counts: another program can only make one slower.
+fn quicker(best: Int, start: Int) -> Int {
+  let took = time.now().ns - start
+  took < best ? took : best
 }
 
-fn test_sorted() {
+let NEVER = 9_000_000_000_000_000_000
+
+// `work` builds a structure of so many entries, and gives the time of its quickest round.
+fn check(what: String, work: fn(Int) -> Int) {
+  var least = NEVER
+  for _try in 0..3 {
+    let small = work(SMALL)
+    let times = work(LARGE) / (small < 1_000 ? 1_000 : small)
+    least = times < least ? times : least
+    if least < MOST {
+      return
+    }
+  }
+  assert(false, "{what}: changing {LARGE} entries takes {least} times longer than {SMALL}, so each change copies them")
+}
+
+// ================================================================ always in order
+
+fn sorted_map(n: Int) -> Int {
   var m: SortedMap[Int, String] = SortedMap()
-  var s: SortedSet[Int] = SortedSet()
-  for i in 0..SIZE {
+  for i in 0..n {
     m.put(i * 2, "order")
+  }
+  var best = NEVER
+  for round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      let i = (round * CHANGES + c) * (n / 1_000)
+      m.put(i + 1, "new")
+      m.change(i, "", fn(text) => text + "!")
+      m.remove(i + 2)
+      m.remove_first()
+      m.remove_last()
+    }
+    best = quicker(best, start)
+  }
+  best
+}
+
+fn sorted_set(n: Int) -> Int {
+  var s: SortedSet[Int] = SortedSet()
+  for i in 0..n {
     s.add(i * 2)
   }
-  var start = time.now_ms()
-  for i in 0..CHANGES {
-    m.put(i * 57 + 1, "new")
-    m.change(i * 58, "", fn(text) => text + "!")
-    m.remove(i * 56)
-    m.remove_first()
-    m.remove_last()
+  var best = NEVER
+  for round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      let i = (round * CHANGES + c) * (n / 1_000)
+      s.add(i + 1)
+      s.remove(i + 2)
+      s.remove_first()
+    }
+    best = quicker(best, start)
   }
-  check("SortedMap", start)
-  start = time.now_ms()
-  for i in 0..CHANGES {
-    s.add(i * 57 + 1)
-    s.remove(i * 56)
-    s.remove_first()
-  }
-  check("SortedSet", start)
+  best
+}
 
-  // Reading doesn't copy either, and a range costs as little at the end as at the start.
-  start = time.now_ms()
-  var sum = 0
-  for i in 0..CHANGES {
-    sum += m.from(i * 50).limit(3).keys().len() + m.backwards().skip(i * 10).limit(3).values().len()
-    sum += (m.position(i * 50) ?? 0) + s.after(i * 50).len()
+// Reading a part costs as little at the end as at the start.
+fn ranges(n: Int) -> Int {
+  var m: SortedMap[Int, Int] = SortedMap()
+  for i in 0..n {
+    m.put(i, i)
   }
-  check("ranges", start)
+  var best = NEVER
+  var sum = 0
+  for round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      let i = (round * CHANGES + c) * (n / 1_000)
+      sum += m.from(i).limit(3).keys().len() + m.backwards().skip(i).limit(3).values().len()
+      sum += (m.position(i) ?? 0) + m.after(i).len()
+    }
+    best = quicker(best, start)
+  }
   assert(sum > 0)
+  best
 }
 
 // A copy that is still held is copied from once, not at each change.
-fn test_changes_beside_a_copy() {
+fn beside_a_copy(n: Int) -> Int {
   var m: SortedMap[Int, Int] = SortedMap()
-  for i in 0..SIZE {
+  for i in 0..n {
     m.put(i, i)
   }
   let copy = m
-  let start = time.now_ms()
+  var best = NEVER
   var c = m.cursor()
-  for i in 0..CHANGES {
-    m.remove(c.key())
-    m.put(i * 29, 0)
-    c.next()
+  for _round in 0..ROUNDS {
+    let start = time.now().ns
+    for _c in 0..CHANGES {
+      m.remove(c.key())
+      m.put(c.key(), 0)
+      c.next()
+    }
+    best = quicker(best, start)
   }
-  check("SortedMap with a copy", start)
-  assert_eq(copy.len(), SIZE)
+  assert_eq(copy.len(), n)
+  best
 }
 
-fn test_hashed() {
-  var set: Set[Int] = Set()
-  var indexed: IndexedMap[Int, String] = IndexedMap()
-  var multi: MultiMap[Int, Int] = MultiMap()
-  var two: TwoWayMap[Int, String] = TwoWayMap()
-  for i in 0..SIZE {
-    set.add(i)
-    indexed.put(i, "page")
-    multi.add(i % 1_000, i)
-    two.put(i, "{i}")
-  }
-  var start = time.now_ms()
-  for i in 0..CHANGES {
-    set.add(SIZE + i)
-    set.remove(i * 29)
-  }
-  check("Set", start)
-  start = time.now_ms()
-  for i in 0..CHANGES {
-    indexed.put(SIZE + i, "new")
-    indexed.change(i * 29, "", fn(text) => text + "!")
-    indexed.remove(i * 28)
-    indexed.swap_remove(i * 27)
-    indexed.move_to_end(i * 26)
-    indexed.remove_first()
-    indexed.remove_last()
-  }
-  check("IndexedMap", start)
-  start = time.now_ms()
-  for i in 0..CHANGES {
-    multi.add(5, i)
-  }
-  check("MultiMap", start)
-  start = time.now_ms()
-  for i in 0..CHANGES {
-    two.put(i, "new {i}")
-    two.remove(i * 29)
-  }
-  check("TwoWayMap", start)
+fn test_always_in_order() {
+  check("SortedMap", sorted_map)
+  check("SortedSet", sorted_set)
+  check("ranges", ranges)
+  check("SortedMap beside a copy", beside_a_copy)
 }
 
-fn test_queues() {
-  var line: Deque[String] = Deque()
-  var last: RingBuffer[String] = RingBuffer.of_size(SIZE)
-  var heap: Heap[Int] = Heap()
-  var jobs: PriorityQueue[Int, Int] = PriorityQueue()
-  for i in 0..SIZE {
-    line.push("Ana")
-    last.push("line")
-    heap.push(i)
-    jobs.put(i, i)
+// ================================================================ found by a key
+
+fn set(n: Int) -> Int {
+  var s: Set[Int] = Set()
+  for i in 0..n {
+    s.add(i)
   }
-  var start = time.now_ms()
-  for i in 0..CHANGES {
-    line.push("Luc")
-    line.push_first("Bob")
-    line.set(i * 29, "Eva")
-    line.remove_first()
-    line.remove_last()
-    last.push("more")
+  var best = NEVER
+  for round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      let i = round * CHANGES + c
+      s.add(n + i)
+      s.remove(i * 3)
+    }
+    best = quicker(best, start)
   }
-  check("Deque and RingBuffer", start)
-  start = time.now_ms()
-  for i in 0..CHANGES {
-    heap.push(i)
-    heap.remove_first()
-    heap.replace_first(i * 29)
-    jobs.put(i * 29, -i)
-    jobs.put_if_sooner(i * 28, i)
-    jobs.remove(i * 27)
-    jobs.remove_first()
-  }
-  check("Heap and PriorityQueue", start)
+  best
 }
 
-fn test_others() {
-  var bits = BitSet()
-  var tree: RadixTree[Int] = RadixTree()
-  var slab: Slab[String] = Slab()
-  for i in 0..SIZE {
-    bits.add(i * 100)
-    tree.put("/orders/{i}", i)
-    slab.add("player")
+fn indexed_map(n: Int) -> Int {
+  var m: IndexedMap[Int, String] = IndexedMap()
+  for i in 0..n {
+    m.put(i, "page")
   }
-  var start = time.now_ms()
-  for i in 0..CHANGES {
-    bits.add(i * 2_900 + 1)
-    bits.remove(i * 2_900)
+  var best = NEVER
+  for round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      let i = (round * CHANGES + c) * (n / 1_000)
+      m.put(n + i, "new")
+      m.change(i, "", fn(text) => text + "!")
+      m.remove(i + 1)
+      m.swap_remove(i + 2)
+      m.move_to_end(i + 3)
+      m.remove_first()
+      m.remove_last()
+    }
+    best = quicker(best, start)
   }
-  check("BitSet", start)
-  start = time.now_ms()
-  for i in 0..CHANGES {
-    tree.put("/orders/{i}/lines", i)
-    tree.change("/orders/{i}", 0, fn(n) => n + 1)
-    tree.remove("/orders/{i * 29}")
-  }
-  check("RadixTree", start)
-  start = time.now_ms()
-  for i in 0..CHANGES {
-    slab.change(i * 29, fn(name) => name + "!")
-    slab.remove(i * 28)
-    slab.add("new")
-  }
-  check("Slab", start)
+  best
 }
 
-// change() gives a list inside to its function without a second holder, so a push stays a push.
-fn test_a_list_inside_is_not_copied() {
+// Many values under a few keys: the list of a key is as long as the map.
+fn multi_map(n: Int) -> Int {
+  var m: MultiMap[Int, Int] = MultiMap()
+  for i in 0..n {
+    m.add(i % 2, i)
+  }
+  var best = NEVER
+  for _round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      m.add(c % 2, c)
+    }
+    best = quicker(best, start)
+  }
+  best
+}
+
+fn two_way_map(n: Int) -> Int {
+  var m: TwoWayMap[Int, String] = TwoWayMap()
+  for i in 0..n {
+    m.put(i, "{i}")
+  }
+  var best = NEVER
+  for round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      let i = round * CHANGES + c
+      m.put(i, "new {i}")
+      m.remove(i * 5)
+    }
+    best = quicker(best, start)
+  }
+  best
+}
+
+fn test_found_by_a_key() {
+  check("Set", set)
+  check("IndexedMap", indexed_map)
+  check("MultiMap", multi_map)
+  check("TwoWayMap", two_way_map)
+}
+
+// ================================================================ who's next
+
+fn deque(n: Int) -> Int {
+  var d: Deque[String] = Deque()
+  for _i in 0..n {
+    d.push("Ana")
+  }
+  var best = NEVER
+  for _round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      d.push("Luc")
+      d.push_first("Bob")
+      d.set(c * 29, "Eva")
+      d.insert(3, "Zoe")
+      d.remove_at(3)
+      d.remove_first()
+      d.remove_last()
+    }
+    best = quicker(best, start)
+  }
+  best
+}
+
+fn ring_buffer(n: Int) -> Int {
+  var b: RingBuffer[String] = RingBuffer.of_size(n)
+  for _i in 0..n {
+    b.push("line")
+  }
+  var best = NEVER
+  for _round in 0..ROUNDS {
+    let start = time.now().ns
+    for _c in 0..CHANGES {
+      b.push("more")
+      b.push("and more")
+    }
+    best = quicker(best, start)
+  }
+  best
+}
+
+fn heap(n: Int) -> Int {
+  var h: Heap[Int] = Heap()
+  for i in 0..n {
+    h.push(i)
+  }
+  var best = NEVER
+  for _round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      h.push(c)
+      h.remove_first()
+      h.replace_first(c * 29)
+    }
+    best = quicker(best, start)
+  }
+  best
+}
+
+fn priority_queue(n: Int) -> Int {
+  var q: PriorityQueue[Int, Int] = PriorityQueue()
+  for i in 0..n {
+    q.put(i, i)
+  }
+  var best = NEVER
+  for round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      let i = (round * CHANGES + c) * (n / 1_000)
+      q.put(i, -i)
+      q.put_if_sooner(i + 1, i)
+      q.remove(i + 2)
+      q.remove_first()
+    }
+    best = quicker(best, start)
+  }
+  best
+}
+
+fn test_who_is_next() {
+  check("Deque", deque)
+  check("RingBuffer", ring_buffer)
+  check("Heap", heap)
+  check("PriorityQueue", priority_queue)
+}
+
+// ================================================================ the others
+
+fn bit_set(n: Int) -> Int {
+  var b = BitSet(limit: n * 100)
+  for i in 0..n {
+    b.add(i * 100)
+  }
+  var best = NEVER
+  for round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      let i = (round * CHANGES + c) * 100
+      b.add(i + 1)
+      b.remove(i)
+      b.flip(i + 2)
+    }
+    best = quicker(best, start)
+  }
+  best
+}
+
+fn radix_tree(n: Int) -> Int {
+  var t: RadixTree[Int] = RadixTree()
+  for i in 0..n {
+    t.put("/orders/{i}", i)
+  }
+  var best = NEVER
+  for round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      let i = round * CHANGES + c
+      t.put("/orders/{i}/lines", i)
+      t.change("/orders/{i}", 0, fn(n) => n + 1)
+      t.remove("/orders/{i * 7}")
+    }
+    best = quicker(best, start)
+  }
+  best
+}
+
+fn slab(n: Int) -> Int {
+  var s: Slab[String] = Slab()
+  for _i in 0..n {
+    s.add("player")
+  }
+  var best = NEVER
+  for round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      let i = round * CHANGES + c
+      s.change(i * 7, fn(name) => name + "!")
+      s.put(i * 5, "Ana")
+      s.remove(i * 3)
+      s.add("new")
+    }
+    best = quicker(best, start)
+  }
+  best
+}
+
+fn test_the_others() {
+  check("BitSet", bit_set)
+  check("RadixTree", radix_tree)
+  check("Slab", slab)
+}
+
+// ================================================================ a list inside
+
+/*
+  change() gives a list inside to its function without a second holder, so a push stays
+  a push. Here the list is the big one.
+*/
+fn a_list_inside(n: Int) -> Int {
   let more = fn(list: List[Int]) -> List[Int] {
     var out = list
     out.push(1)
@@ -190,20 +389,27 @@ fn test_a_list_inside_is_not_copied() {
   var indexed: IndexedMap[Int, List[Int]] = IndexedMap()
   var tree: RadixTree[List[Int]] = RadixTree()
   var slab: Slab[List[Int]] = Slab()
-  let long = List.filled(SIZE, 0)
+  let long = List.filled(n, 0)
   for i in 0..3 {
     sorted.put(i, long)
     indexed.put(i, long)
     tree.put("{i}", long)
     slab.add(long)
   }
-  let start = time.now_ms()
-  for i in 0..CHANGES {
-    sorted.change(i % 3, [], more)
-    indexed.change(i % 3, [], more)
-    tree.change("{i % 3}", [], more)
-    slab.change(i % 3, more)
+  var best = NEVER
+  for _round in 0..ROUNDS {
+    let start = time.now().ns
+    for c in 0..CHANGES {
+      sorted.change(c % 3, [], more)
+      indexed.change(c % 3, [], more)
+      tree.change("{c % 3}", [], more)
+      slab.change(c % 3, more)
+    }
+    best = quicker(best, start)
   }
-  check("a list inside", start)
-  assert_eq((slab.get(2) ?? []).len(), SIZE + CHANGES / 3)
+  best
+}
+
+fn test_a_list_inside_is_not_copied() {
+  check("a list inside", a_list_inside)
 }

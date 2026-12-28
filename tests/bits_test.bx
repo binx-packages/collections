@@ -167,6 +167,18 @@ fn test_the_edges() {
 
 // A number from outside can't fill the memory.
 fn test_the_limit() {
+  assert(BitSet().fits(16_777_215))
+  assert(not BitSet().fits(16_777_216))
+  assert_eq(BitSet(limit: 20_000_000).limit, 20_000_000)
+  var large = BitSet(limit: 20_000_000)
+  large.add_all([19_999_999, 5])
+  assert_eq(large.items(), [5, 19_999_999])
+
+  // Bytes from outside are already as long as the set they make.
+  let back = BitSet.from_bytes(large.to_bytes())
+  assert_eq(back.items(), [5, 19_999_999])
+  assert(back.fits(19_999_999))
+  assert_eq(large.union(BitSet.of([7])).items(), [5, 7, 19_999_999])
   let small = BitSet(limit: 1_000)
   assert(small.fits(999))
   assert(not small.fits(1_000))

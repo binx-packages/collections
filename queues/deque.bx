@@ -39,7 +39,10 @@ type Deque[T] {
   // ---------------------------------------------------------------- the ends
 
   fn first(self) -> T? {
-    self.at(0)
+    if self.count == 0 {
+      return none
+    }
+    self.held[self.start]
   }
 
   fn last(self) -> T? {
@@ -51,7 +54,8 @@ type Deque[T] {
     if self.count == self.held.len() {
       self.grow(item)
     }
-    self.held[self.place(self.count)] = item
+    // (Written out, as in at() and remove_first(): calling place() takes as long as the rest.)
+    self.held[(self.start + self.count) & (self.held.len() - 1)] = item
     self.count += 1
   }
 
@@ -66,8 +70,9 @@ type Deque[T] {
     if self.count == self.held.len() {
       self.grow(item)
     }
-    self.start = self.place(-1)
-    self.held[self.start] = item
+    let before = (self.start - 1) & (self.held.len() - 1)
+    self.start = before
+    self.held[before] = item
     self.count += 1
   }
 
@@ -78,11 +83,12 @@ type Deque[T] {
       return
     }
     let gone = self.start
-    self.start = self.place(1)
+    let next = (gone + 1) & (self.held.len() - 1)
+    self.start = next
     self.count -= 1
 
     // The free place gets another item, so that the removed one goes at once.
-    self.held[gone] = self.held[self.start]
+    self.held[gone] = self.held[next]
   }
 
   // Removes the last item. On an empty one it does nothing.
@@ -92,7 +98,7 @@ type Deque[T] {
       return
     }
     self.count -= 1
-    self.held[self.place(self.count)] = self.held[self.start]
+    self.held[(self.start + self.count) & (self.held.len() - 1)] = self.held[self.start]
   }
 
   // ---------------------------------------------------------------- by number
@@ -102,13 +108,15 @@ type Deque[T] {
     if i < 0 or i >= self.count {
       return none
     }
-    self.held[self.place(i)]
+    self.held[(self.start + i) & (self.held.len() - 1)]
   }
 
   // Replaces the item number `i`. One that isn't there stops the program, as in a List.
   var fn set(self, i: Int, item: T) {
-    self.check(i, self.count)
-    self.held[self.place(i)] = item
+    if i < 0 or i >= self.count {
+      self.check(i, self.count)
+    }
+    self.held[(self.start + i) & (self.held.len() - 1)] = item
   }
 
   // Puts an item at number `i`, and moves the shorter side along; `i` can be the length.
