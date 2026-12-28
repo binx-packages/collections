@@ -253,6 +253,33 @@ fn test_fold_and_collect() {
   assert_eq(few.keys(), ["Montreal", "Quebec", "Sherbrooke"])
 }
 
+// Over many leaves, from every place to every place, both ways.
+fn test_fold_walks_what_keys_gives() {
+  var m: SortedMap[Int, Int] = SortedMap(width: 16)
+  for i in 0..200 {
+    m.put(i * 7 % 200, i)
+  }
+  for from in 0..50 {
+    for part in [m.from(from * 4).before(from * 4 + from), m.from(from * 4), m.before(from * 4)] {
+      for walk in [part, part.backwards()] {
+        let nothing: List[Int] = []
+        let folded = walk.fold(nothing, fn(seen, key, value) {
+          var out = seen
+          out.push(key)
+          out.push(value)
+          out
+        })
+        var wanted: List[Int] = []
+        for e in walk.entries() {
+          wanted.push(e.key)
+          wanted.push(e.value)
+        }
+        assert_eq(folded, wanted)
+      }
+    }
+  }
+}
+
 fn test_a_cursor_walks_the_map_as_it_was() {
   for width in [16, 64] {
     var m: SortedMap[Int, Int] = SortedMap(width: width)

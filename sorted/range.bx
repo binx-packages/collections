@@ -122,12 +122,29 @@ type Range[K: Sortable[K], V] {
   // One answer from all the entries: `step` gets the answer so far, a key and its value.
   fn fold[A](self, start: A, step: fn(A, K, V) -> A) -> A {
     var out = start
-    var c = self.cursor()
-    while c.here() {
-      out = step(out, c.key(), c.value())
-      c.next()
+    var left = self.len()
+    if left == 0 {
+      return out
     }
-    out
+    let step_by = self.reversed ? -1 : 1
+    let first = self.tree.spot(self.reversed ? self.end - 1 : self.start)
+    var leaf = first.leaf
+    var at = first.at
+    while true {
+      let keys = self.tree.keys[leaf]
+      let values = self.tree.values[leaf]
+      let here = self.reversed ? at + 1 : keys.len() - at
+      for _i in 0..(left < here ? left : here) {
+        out = step(out, keys[at], values[at])
+        at += step_by
+      }
+      left -= here
+      if left <= 0 {
+        return out
+      }
+      leaf = self.reversed ? self.tree.before[leaf] : self.tree.after[leaf]
+      at = self.reversed ? self.tree.keys[leaf].len() - 1 : 0
+    }
   }
 
   // A sorted map of its own with these entries, in the same order as the first map.

@@ -1,0 +1,304 @@
+/*
+  collections_bench.bx: how long each structure takes, in nanoseconds for each entry,
+  with 1,000 and 1,000,000 of them.
+
+    binx run bench/collections_bench.bx
+
+  go/main.go and rust/src/main.rs do the same work, on the same numbers and texts.
+  README.md has the results.
+*/
+
+import collections.{BitSet, Deque, Heap, IndexedMap, PriorityQueue, RadixTree, SortedMap, Slab}
+import process
+import time
+
+// ================================================================ the numbers
+
+fn next(x: Int) -> Int {
+  let a = x ^ (x << 13)
+  let b = a ^ ((a >> 7) & 0x1FFFFFFFFFFFFFF)
+  b ^ (b << 17)
+}
+
+fn numbers(n: Int) -> List[Int] {
+  var out: List[Int] = []
+  var x = 88172645463325252
+  for _i in 0..n {
+    x = next(x)
+    out.push(x)
+  }
+  out
+}
+
+fn texts(n: Int) -> List[String] {
+  var out: List[String] = []
+  for x in numbers(n) {
+    out.push("order-{x}")
+  }
+  out
+}
+
+// ================================================================ the clock
+
+// The time of each step, added up over the rounds, and what it takes in memory.
+type Clock {
+  n: Int
+  spent: Map[String, Int] = {}
+  rounds: Map[String, Int] = {}
+  start: Int = 0
+
+  var fn begin(self) {
+    self.start = now()
+  }
+
+  var fn end(self, what: String) {
+    self.spent[what] = (self.spent[what] ?? 0) + now() - self.start
+    self.rounds[what] = (self.rounds[what] ?? 0) + 1
+    self.start = now()
+  }
+
+  fn say(self) {
+    for what in self.spent.keys() {
+      let each = (self.spent[what] ?? 0) * 10 / (self.n * (self.rounds[what] ?? 1))
+      print("{what}\t{self.n}\t{each / 10}.{each % 10}")
+    }
+  }
+}
+
+fn now() -> Int {
+  time.now().ns
+}
+
+// ================================================================ the work
+
+fn sorted_numbers(c0: Clock, keys: List[Int]) -> Clock {
+  var c = c0
+  var m: SortedMap[Int, Int] = SortedMap()
+  c.begin()
+  for i in 0..keys.len() {
+    m.put(keys[i], i)
+  }
+  c.end("sorted numbers insert")
+  var sum = 0
+  for k in keys {
+    sum += m.get(k) ?? 0
+  }
+  c.end("sorted numbers find")
+  sum += m.fold(0, fn(all, _k, v) => all + v)
+  c.end("sorted numbers walk, fold")
+  for v in m.values() {
+    sum += v
+  }
+  c.end("sorted numbers walk, values")
+  for k in keys {
+    m.remove(k)
+  }
+  c.end("sorted numbers remove")
+  for i in 0..keys.len() {
+    m.put(i, i)
+  }
+  c.end("sorted in order")
+  assert(sum != 0)
+  c
+}
+
+fn sorted_texts(c0: Clock, keys: List[String]) -> Clock {
+  var c = c0
+  var m: SortedMap[String, Int] = SortedMap()
+  c.begin()
+  for i in 0..keys.len() {
+    m.put(keys[i], i)
+  }
+  c.end("sorted texts insert")
+  var sum = 0
+  for k in keys {
+    sum += m.get(k) ?? 0
+  }
+  c.end("sorted texts find")
+  sum += m.fold(0, fn(all, _k, v) => all + v)
+  c.end("sorted texts walk, fold")
+  for k in keys {
+    m.remove(k)
+  }
+  c.end("sorted texts remove")
+  assert(sum != 0)
+  c
+}
+
+fn indexed(c0: Clock, keys: List[Int]) -> Clock {
+  var c = c0
+  var m: IndexedMap[Int, Int] = IndexedMap()
+  c.begin()
+  for i in 0..keys.len() {
+    m.put(keys[i], i)
+  }
+  c.end("indexed insert")
+  var sum = 0
+  for k in keys {
+    sum += m.get(k) ?? 0
+  }
+  c.end("indexed find")
+  var other = m
+  other.put(1, 1)
+  c.begin()
+  for k in keys {
+    m.swap_remove(k)
+  }
+  c.end("indexed remove, swapping")
+  for k in keys {
+    other.remove(k)
+  }
+  c.end("indexed remove, keeping the order")
+
+  var plain: Map[Int, Int] = {}
+  c.begin()
+  for i in 0..keys.len() {
+    plain[keys[i]] = i
+  }
+  c.end("Map insert")
+  for k in keys {
+    sum += plain[k] ?? 0
+  }
+  c.end("Map find")
+  assert(sum != 0)
+  c
+}
+
+fn queues(c0: Clock, keys: List[Int]) -> Clock {
+  var c = c0
+  var sum = 0
+  var h: Heap[Int] = Heap()
+  c.begin()
+  for k in keys {
+    h.push(k)
+  }
+  while h.len() > 0 {
+    sum = sum ^ (h.first() ?? 0)
+    h.remove_first()
+  }
+  c.end("heap push and pop")
+
+  var q: PriorityQueue[Int, Int] = PriorityQueue()
+  c.begin()
+  for k in keys {
+    q.put(k, k >> 8)
+  }
+  for k in keys {
+    q.put(k, k >> 9)
+  }
+  while q.len() > 0 {
+    sum = sum ^ (q.first() ?? 0)
+    q.remove_first()
+  }
+  c.end("priority queue push, change and pop")
+
+  var d: Deque[Int] = Deque()
+  c.begin()
+  for k in keys {
+    d.push(k)
+  }
+  for _i in 0..keys.len() {
+    let k = d.first() ?? 0
+    d.remove_first()
+    sum = sum ^ k
+    d.push(k)
+  }
+  c.end("deque push, and move from front to back")
+  assert(sum != 1)
+  c
+}
+
+fn others(c0: Clock, keys: List[Int], words: List[String]) -> Clock {
+  var c = c0
+  var sum = 0
+  var b = BitSet()
+  let span = keys.len() * 8
+  c.begin()
+  for k in keys {
+    b.add(((k >> 1) & 0x7FFFFFFFFFFFFFFF) % span)
+  }
+  for i in b.items() {
+    sum = sum ^ i
+  }
+  sum += b.len()
+  c.end("bits add and walk")
+
+  var s: Slab[Int] = Slab()
+  var ids: List[Int] = []
+  c.begin()
+  for k in keys {
+    ids.push(s.next_id())
+    s.add(k)
+  }
+  for id in ids {
+    sum = sum ^ (s.get(id) ?? 0)
+    s.remove(id)
+  }
+  c.end("slab add and remove")
+
+  var r: RadixTree[Int] = RadixTree()
+  c.begin()
+  for i in 0..words.len() {
+    r.put(words[i], i)
+  }
+  c.end("radix insert")
+  for w in words {
+    sum += r.get(w) ?? 0
+  }
+  c.end("radix find")
+  for w in words {
+    match r.longest_prefix(w) {
+      some(e) -> sum += e.value
+      none -> {}
+    }
+  }
+  c.end("radix longest prefix")
+  assert(sum != 1)
+  c
+}
+
+// ================================================================ memory
+
+fn memory(n: Int) {
+  let keys = numbers(n)
+  let words = texts(n)
+  var before = process.memory()
+  var m: SortedMap[Int, Int] = SortedMap()
+  for k in keys {
+    m.put(k, k)
+  }
+  before = say_memory("sorted numbers bytes", n, before)
+  var x: IndexedMap[Int, Int] = IndexedMap()
+  for k in keys {
+    x.put(k, k)
+  }
+  before = say_memory("indexed bytes", n, before)
+  var r: RadixTree[Int] = RadixTree()
+  for w in words {
+    r.put(w, 1)
+  }
+  before = say_memory("radix bytes", n, before)
+  assert(before + m.len() + x.len() + r.len() > 0)
+}
+
+fn say_memory(what: String, n: Int, before: Int) -> Int {
+  print("{what}\t{n}\t{(process.memory() - before) / n}")
+  process.memory()
+}
+
+fn main() {
+  for n in [1_000, 1_000_000] {
+    let keys = numbers(n)
+    let words = texts(n)
+    var c = Clock(n)
+    for _round in 0..(n == 1_000 ? 200 : 1) {
+      c = sorted_numbers(c, keys)
+      c = sorted_texts(c, words)
+      c = indexed(c, keys)
+      c = queues(c, keys)
+      c = others(c, keys, words)
+    }
+    c.say()
+    memory(n)
+  }
+}

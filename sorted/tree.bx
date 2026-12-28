@@ -195,18 +195,6 @@ type Tree[K, V] {
     self.keys[s.leaf][s.at]
   }
 
-  // The path to the last leaf.
-  fn last_way(self) -> Int {
-    var id = self.root
-    var path = 0
-    for _level in 0..self.levels {
-      let i = self.sizes[id] - 1
-      path = (path << self.bits) | i
-      id = self.kids[id * self.stride() + i]
-    }
-    path
-  }
-
   // ================================================================ one entry
 
   // The first leaf, still empty: a tree without entries has none.
@@ -228,6 +216,29 @@ type Tree[K, V] {
     self.add_to_counts(path, 1)
     if self.keys[leaf].len() > self.width() {
       self.split_leaf(path, leaf, at)
+    }
+  }
+
+  // The key of the last entry: there must be one.
+  fn last_key(self) -> K {
+    self.keys[self.last][self.keys[self.last].len() - 1]
+  }
+
+  // Is there room in the last leaf?
+  fn has_room_at_end(self) -> Bool {
+    self.count > 0 and self.keys[self.last].len() < self.width()
+  }
+
+  // Adds an entry after all the others, when there's room.
+  var fn add_last(self, key: K, value: V) {
+    self.keys[self.last].push(key)
+    self.values[self.last].push(value)
+    self.count += 1
+    var id = self.root
+    for _level in 0..self.levels {
+      let slot = id * self.stride() + self.sizes[id] - 1
+      self.counts[slot] += 1
+      id = self.kids[slot]
     }
   }
 
@@ -524,11 +535,6 @@ fn bits_for(width: Int) -> Int {
 
 // The path to the leaf where `key` is, or would be. The tree has at least one leaf.
 fn way[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K) -> Int {
-  // Keys often arrive in order: a look at the last one saves the search.
-  let end = t.keys[t.last].len()
-  if t.levels > 0 and end > 0 and goes_before(order, t.keys[t.last][end - 1], key) {
-    return t.last_way()
-  }
   match order {
     some(f) -> way_with(t, f, key)
     none -> way_down(t.lows, t.kids, t.sizes, t.root, t.levels, t.bits, key)
@@ -662,6 +668,12 @@ fn rank_of[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K,
 // `t = with(t, ...)` changes the tree in place: nothing is copied.
 fn with[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, width: Int, key: K, value: V) -> Tree[K, V] {
   var out = t
+
+  // Keys often arrive in order: a look at the last one saves the search.
+  if out.has_room_at_end() and goes_before(order, out.last_key(), key) {
+    out.add_last(key, value)
+    return out
+  }
   out.start(width)
   let path = way(out, order, key)
   let leaf = out.leaf_on(path)

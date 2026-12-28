@@ -140,18 +140,27 @@ type RadixTree[V] {
 
   // The longest key that `text` starts with.
   fn longest_prefix(self, text: String) -> Entry[String, V]? {
-    let found = self.nodes_along(text)
-    match found.last() {
-      some(node) -> self.entry(node)
-      none -> none
+    var node = 0
+    var best = -1
+    while node >= 0 {
+      best = self.values_at[node] >= 0 ? node : best
+      node = self.next_along(node, text)
     }
+    if best < 0 {
+      return none
+    }
+    self.entry(best)
   }
 
   // Every key that `text` starts with, the shortest first.
   fn prefixes(self, text: String) -> List[Entry[String, V]] {
     var out: List[Entry[String, V]] = []
-    for node in self.nodes_along(text) {
-      out.push(self.entry(node))
+    var node = 0
+    while node >= 0 {
+      if self.values_at[node] >= 0 {
+        out.push(self.entry(node))
+      }
+      node = self.next_along(node, text)
     }
     out
   }
@@ -269,21 +278,17 @@ type RadixTree[V] {
     -1
   }
 
-  // The nodes with a value whose keys `text` starts with, from the top.
-  private fn nodes_along(self, text: String) -> List[Int] {
-    var out: List[Int] = []
-    var node = 0
-    while node >= 0 {
-      if self.values_at[node] >= 0 {
-        out.push(node)
-      }
-      let depth = self.ends[node]
-      node = depth < text.len() ? self.child(node, text.byte(depth)) : -1
-      if node >= 0 and alike(self.texts[node], text, depth, self.ends[node]) < self.ends[node] {
-        node = -1
-      }
+  // The child whose way down `text` starts with too; -1 when there's none.
+  private fn next_along(self, node: Int, text: String) -> Int {
+    let depth = self.ends[node]
+    if depth >= text.len() {
+      return -1
     }
-    out
+    let kid = self.child(node, text.byte(depth))
+    if kid < 0 or alike(self.texts[kid], text, depth, self.ends[kid]) < self.ends[kid] {
+      return -1
+    }
+    kid
   }
 
   // The first `n` nodes with a value whose keys start with `prefix`, sorted.
