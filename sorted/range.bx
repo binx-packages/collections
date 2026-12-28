@@ -1,0 +1,215 @@
+/*
+  sorted/range.bx: a part of a sorted map, from one key to another, and the cursor that
+  walks it.
+*/
+
+import sorted.entry.{Entry}
+import sorted.order.{Sortable}
+import sorted.sorted_map.{SortedMap}
+import sorted.tree.{Tree, rank_of}
+
+/*
+  Some of the entries of a sorted map, in order. Nothing is copied until you ask for a
+  list, so a range over a million entries costs as much as one over ten.
+
+  A range sees the map as it was: a change made to the map afterwards isn't in it.
+*/
+type Range[K: Sortable[K], V] {
+  tree: Tree[K, V]
+  order: (fn(K, K) -> Bool)?
+  width: Int
+
+  // The entries number `start` to `end`, `end` left out.
+  start: Int
+  end: Int
+  reversed: Bool = false
+
+  // ---------------------------------------------------------------- narrowing
+
+  // From this key on.
+  fn from(self, key: K) -> Range[K, V] {
+    self.narrowed(rank_of(self.tree, self.order, key, false), self.end)
+  }
+
+  // After this key, which is left out.
+  fn after(self, key: K) -> Range[K, V] {
+    self.narrowed(rank_of(self.tree, self.order, key, true), self.end)
+  }
+
+  // Up to this key, which is left out.
+  fn before(self, key: K) -> Range[K, V] {
+    self.narrowed(self.start, rank_of(self.tree, self.order, key, false))
+  }
+
+  // Up to this key, which is in.
+  fn through(self, key: K) -> Range[K, V] {
+    self.narrowed(self.start, rank_of(self.tree, self.order, key, true))
+  }
+
+  // From the end to the start.
+  fn backwards(self) -> Range[K, V] {
+    Range(self.tree, self.order, self.width, self.start, self.end, not self.reversed)
+  }
+
+  // Without its first `n` entries.
+  fn skip(self, n: Int) -> Range[K, V] {
+    let less = n < 0 ? 0 : n > self.len() ? self.len() : n
+    if self.reversed {
+      return self.narrowed(self.start, self.end - less)
+    }
+    self.narrowed(self.start + less, self.end)
+  }
+
+  // Its first `n` entries, at most.
+  fn limit(self, n: Int) -> Range[K, V] {
+    let most = n < 0 ? 0 : n > self.len() ? self.len() : n
+    if self.reversed {
+      return self.narrowed(self.end - most, self.end)
+    }
+    self.narrowed(self.start, self.start + most)
+  }
+
+  private fn narrowed(self, start: Int, end: Int) -> Range[K, V] {
+    let from = start > self.start ? start : self.start
+    let to = end < self.end ? end : self.end
+    Range(self.tree, self.order, self.width, from, to < from ? from : to, self.reversed)
+  }
+
+  // ---------------------------------------------------------------- reading
+
+  // How many entries, without walking them.
+  fn len(self) -> Int {
+    self.end - self.start
+  }
+
+  fn first(self) -> Entry[K, V]? {
+    if self.len() == 0 {
+      return none
+    }
+    self.tree.entry(self.reversed ? self.end - 1 : self.start)
+  }
+
+  fn last(self) -> Entry[K, V]? {
+    self.backwards().first()
+  }
+
+  fn keys(self) -> List[K] {
+    var out = self.tree.keys_of(self.start, self.end)
+    if self.reversed {
+      out.reverse()
+    }
+    out
+  }
+
+  fn values(self) -> List[V] {
+    var out = self.tree.values_of(self.start, self.end)
+    if self.reversed {
+      out.reverse()
+    }
+    out
+  }
+
+  fn entries(self) -> List[Entry[K, V]] {
+    let keys = self.keys()
+    let values = self.values()
+    var out: List[Entry[K, V]] = []
+    for i in 0..keys.len() {
+      out.push(Entry(keys[i], values[i]))
+    }
+    out
+  }
+
+  // One answer from all the entries: `step` gets the answer so far, a key and its value.
+  fn fold[A](self, start: A, step: fn(A, K, V) -> A) -> A {
+    var out = start
+    var c = self.cursor()
+    while c.here() {
+      out = step(out, c.key(), c.value())
+      c.next()
+    }
+    out
+  }
+
+  // A sorted map of its own with these entries, in the same order as the first map.
+  fn collect(self) -> SortedMap[K, V] {
+    var out: SortedMap[K, V] = SortedMap(self.order, self.width)
+    var c = Range(self.tree, self.order, self.width, self.start, self.end).cursor()
+    while c.here() {
+      out.put(c.key(), c.value())
+      c.next()
+    }
+    out
+  }
+
+  // Walks the entries one at a time.
+  fn cursor(self) -> Cursor[K, V] {
+    if self.len() == 0 {
+      return Cursor(self.tree, self.reversed, 0, 0, 0)
+    }
+    let spot = self.tree.spot(self.reversed ? self.end - 1 : self.start)
+    Cursor(self.tree, self.reversed, self.len(), spot.leaf, spot.at)
+  }
+}
+
+/*
+  A place in a sorted map that moves from entry to entry:
+
+    var c = prices.cursor()
+    while c.here() {
+      print("{c.key()}: {c.value()}")
+      c.next()
+    }
+
+  It makes no list, so it's the way to walk a big map, or to stop halfway. The map can
+  change meanwhile: the cursor goes on over the map as it was.
+*/
+type Cursor[K, V] {
+  tree: Tree[K, V]
+  reversed: Bool
+  left: Int
+  leaf: Int
+  at: Int
+
+  // Is there an entry here? False past the last one.
+  fn here(self) -> Bool {
+    self.left > 0
+  }
+
+  // The key here. Past the last entry it stops the program, as a list does.
+  fn key(self) -> K {
+    self.check()
+    self.tree.keys[self.leaf][self.at]
+  }
+
+  fn value(self) -> V {
+    self.check()
+    self.tree.values[self.leaf][self.at]
+  }
+
+  // Goes to the next entry.
+  var fn next(self) {
+    self.left -= 1
+    if self.left <= 0 {
+      return
+    }
+    if self.reversed {
+      self.at -= 1
+      if self.at < 0 {
+        self.leaf = self.tree.before[self.leaf]
+        self.at = self.tree.keys[self.leaf].len() - 1
+      }
+      return
+    }
+    self.at += 1
+    if self.at == self.tree.keys[self.leaf].len() {
+      self.leaf = self.tree.after[self.leaf]
+      self.at = 0
+    }
+  }
+
+  private fn check(self) {
+    if self.left <= 0 {
+      panic("the cursor is past the last entry: ask here() before key() and value()")
+    }
+  }
+}

@@ -1,0 +1,473 @@
+/*
+  text/radix_tree.bx: a map of texts that finds them by how they start.
+*/
+
+import sorted.entry.{Entry}
+
+/*
+  A map whose keys are texts, for the two questions a Map can't answer: which keys start
+  with this, and which key is the longest start of this? A search box that completes
+  what you type, the route of an address, the price of a phone prefix.
+
+    var rates: RadixTree[Int] = RadixTree()
+    rates.put("+1", 2)
+    rates.put("+1514", 1)
+    rates.longest_prefix("+15145550100")         // +1514, 1
+    rates.under("+1")                            // both
+
+  Keys that start alike share that part:
+
+        +1 ─┬─ 514
+            └─ 4 ─┬─ 18
+                  └─ 38
+
+  They come out sorted byte by byte, as sort() does: capitals first, é after z.
+*/
+type RadixTree[V] {
+  /*
+    Node by node; 0 is the top. The way down to a node spells the first ends[node]
+    bytes of texts[node], which is a whole key: the node's own when it has a value.
+  */
+  texts: List[String] = [""]
+  ends: List[Int] = [0]
+
+  // The children, sorted by the next byte: the byte, and the child's number 8 bits up.
+  kids: List[List[Int]] = [[]]
+
+  // Where a node's value is in `held`; -1 when it has none.
+  values_at: List[Int] = [-1]
+  free: List[Int] = []
+
+  // The values side by side, and the node of each.
+  held: List[V] = []
+  owners: List[Int] = []
+
+  // Two equal ones can be held differently: this field makes `==` an error.
+  no_equals: (fn())? = none
+
+  // From a Map. to_map() goes back.
+  fn of(map: Map[String, V]) -> RadixTree[V] {
+    var out: RadixTree[V] = RadixTree()
+    let values = map.values()
+    var i = 0
+    for k in map.keys() {
+      out.put(k, values[i])
+      i += 1
+    }
+    out
+  }
+
+  // ---------------------------------------------------------------- one key
+
+  fn len(self) -> Int {
+    self.held.len()
+  }
+
+  fn has(self, key: String) -> Bool {
+    self.value_at(key) >= 0
+  }
+
+  fn get(self, key: String) -> V? {
+    let at = self.value_at(key)
+    if at < 0 {
+      return none
+    }
+    self.held[at]
+  }
+
+  // Adds the key, or replaces its value.
+  var fn put(self, key: String, value: V) {
+    let at = self.value_at(key)
+    if at >= 0 {
+      self.held[at] = value
+      return
+    }
+    self.add(key)
+    self.held.push(value)
+  }
+
+  /*
+    Changes a value where it is: hits.change("/menu", 0, fn(n) => n + 1). A missing key
+    starts from `missing`. A list or a Map inside is changed in place, where taking it
+    out with get() and putting it back would copy it.
+  */
+  var fn change(self, key: String, missing: V, f: fn(V) -> V) {
+    let at = self.value_at(key)
+    if at < 0 {
+      self.put(key, f(missing))
+      return
+    }
+    // The value goes to the end of the list and comes back, so that `f` gets the only copy.
+    let last = self.held.len() - 1
+    if at < last {
+      self.held.push(self.held[at])
+      self.held[at] = self.held[last]
+      self.held[at] = f(self.held.remove_at(last + 1))
+    } else {
+      self.held.push(f(self.held.remove_at(last)))
+    }
+  }
+
+  // Removes the key. One that isn't there changes nothing.
+  var fn remove(self, key: String) {
+    let at = self.value_at(key)
+    if at < 0 {
+      return
+    }
+    self.drop_value(at)
+
+    // Down to the node, with the two above it.
+    var above = 0
+    var parent = 0
+    var node = 0
+    while self.ends[node] < key.len() {
+      above = parent
+      parent = node
+      node = self.child(node, key.byte(self.ends[node]))
+    }
+    if node > 0 and self.kids[node].len() == 0 {
+      self.cut(parent, node, key)
+      node = parent
+      parent = above
+    }
+    if node > 0 and self.kids[node].len() == 1 and self.values_at[node] < 0 {
+      self.join(parent, node, key)
+    }
+    self.forget(key)
+  }
+
+  // ---------------------------------------------------------------- by how they start
+
+  // The longest key that `text` starts with.
+  fn longest_prefix(self, text: String) -> Entry[String, V]? {
+    let found = self.nodes_along(text)
+    match found.last() {
+      some(node) -> self.entry(node)
+      none -> none
+    }
+  }
+
+  // Every key that `text` starts with, the shortest first.
+  fn prefixes(self, text: String) -> List[Entry[String, V]] {
+    var out: List[Entry[String, V]] = []
+    for node in self.nodes_along(text) {
+      out.push(self.entry(node))
+    }
+    out
+  }
+
+  // Every key that starts with `prefix`, sorted.
+  fn under(self, prefix: String) -> List[Entry[String, V]] {
+    self.some_under(prefix, self.len())
+  }
+
+  // The first `n` keys that start with `prefix`: what a search box shows.
+  fn some_under(self, prefix: String, n: Int) -> List[Entry[String, V]] {
+    var out: List[Entry[String, V]] = []
+    for node in self.nodes_under(prefix, n) {
+      out.push(self.entry(node))
+    }
+    out
+  }
+
+  // How many keys start with `prefix`.
+  fn count_under(self, prefix: String) -> Int {
+    self.nodes_under(prefix, self.len()).len()
+  }
+
+  // Removes every key that starts with `prefix`.
+  var fn remove_under(self, prefix: String) {
+    var keys: List[String] = []
+    for node in self.nodes_under(prefix, self.len()) {
+      keys.push(self.texts[node])
+    }
+    for k in keys {
+      self.remove(k)
+    }
+  }
+
+  // ---------------------------------------------------------------- many
+
+  // The first key, in the order of sort().
+  fn first(self) -> Entry[String, V]? {
+    self.some_under("", 1).first()
+  }
+
+  fn last(self) -> Entry[String, V]? {
+    if self.len() == 0 {
+      return none
+    }
+    var node = 0
+    while self.kids[node].len() > 0 {
+      node = (self.kids[node].last() ?? 0) >> 8
+    }
+    self.entry(node)
+  }
+
+  // Every key, sorted.
+  fn keys(self) -> List[String] {
+    var out: List[String] = []
+    for node in self.nodes_under("", self.len()) {
+      out.push(self.texts[node])
+    }
+    out
+  }
+
+  // Their values, in the order of the keys.
+  fn values(self) -> List[V] {
+    var out: List[V] = []
+    for node in self.nodes_under("", self.len()) {
+      out.push(self.held[self.values_at[node]])
+    }
+    out
+  }
+
+  fn entries(self) -> List[Entry[String, V]] {
+    self.under("")
+  }
+
+  // A plain Map, sorted by its keys.
+  fn to_map(self) -> Map[String, V] {
+    var out: Map[String, V] = {}
+    for node in self.nodes_under("", self.len()) {
+      out[self.texts[node]] = self.held[self.values_at[node]]
+    }
+    out
+  }
+
+  var fn clear(self) {
+    self.texts = [""]
+    self.ends = [0]
+    self.kids = [[]]
+    self.values_at = [-1]
+    self.free = []
+    self.held = []
+    self.owners = []
+  }
+
+  // ---------------------------------------------------------------- finding
+
+  // Where the value of a key is in `held`; -1 when there's none.
+  private fn value_at(self, key: String) -> Int {
+    var node = 0
+    while node >= 0 and self.ends[node] < key.len() {
+      node = self.child(node, key.byte(self.ends[node]))
+    }
+    // On the way only one byte for each node was looked at: the rest is compared here, once.
+    if node < 0 or self.values_at[node] < 0 or self.texts[node] != key {
+      return -1
+    }
+    self.values_at[node]
+  }
+
+  // The child whose next byte is `byte`; -1 when there's none.
+  private fn child(self, node: Int, byte: Int) -> Int {
+    let i = place_of_byte(self.kids[node], byte)
+    if i < self.kids[node].len() and self.kids[node][i] & 255 == byte {
+      return self.kids[node][i] >> 8
+    }
+    -1
+  }
+
+  // The nodes with a value whose keys `text` starts with, from the top.
+  private fn nodes_along(self, text: String) -> List[Int] {
+    var out: List[Int] = []
+    var node = 0
+    while node >= 0 {
+      if self.values_at[node] >= 0 {
+        out.push(node)
+      }
+      let depth = self.ends[node]
+      node = depth < text.len() ? self.child(node, text.byte(depth)) : -1
+      if node >= 0 and alike(self.texts[node], text, depth, self.ends[node]) < self.ends[node] {
+        node = -1
+      }
+    }
+    out
+  }
+
+  // The first `n` nodes with a value whose keys start with `prefix`, sorted.
+  private fn nodes_under(self, prefix: String, n: Int) -> List[Int] {
+    var out: List[Int] = []
+    var top = 0
+    while top >= 0 and self.ends[top] < prefix.len() {
+      top = self.child(top, prefix.byte(self.ends[top]))
+    }
+    if top < 0 or alike(self.texts[top], prefix, 0, prefix.len()) < prefix.len() {
+      return out
+    }
+
+    // The nodes still to visit, the next one last.
+    var next = [top]
+    while out.len() < n and next.len() > 0 {
+      let node = next[next.len() - 1]
+      next.truncate(next.len() - 1)
+      if self.values_at[node] >= 0 {
+        out.push(node)
+      }
+      var i = self.kids[node].len()
+      while i > 0 {
+        i -= 1
+        next.push(self.kids[node][i] >> 8)
+      }
+    }
+    out
+  }
+
+  private fn entry(self, node: Int) -> Entry[String, V] {
+    Entry(self.texts[node], self.held[self.values_at[node]])
+  }
+
+  // ---------------------------------------------------------------- adding
+
+  // Makes the node of a new key, for the value that will be pushed to `held`.
+  private var fn add(self, key: String) {
+    var node = 0
+    while true {
+      let depth = self.ends[node]
+      if depth == key.len() {
+        self.own(node, key)
+        return
+      }
+      let kid = self.child(node, key.byte(depth))
+      if kid < 0 {
+        self.add_leaf(node, key)
+        return
+      }
+      let same = alike(self.texts[kid], key, depth, self.ends[kid])
+      if same < self.ends[kid] {
+        // The way to the child parts in the middle: a node goes there.
+        let middle = self.next_node()
+        self.make_node(key, same, [(kid << 8) | self.texts[kid].byte(same)])
+        self.put_child(node, key.byte(depth), middle)
+        node = middle
+      } else {
+        node = kid
+      }
+    }
+  }
+
+  private var fn add_leaf(self, node: Int, key: String) {
+    let leaf = self.next_node()
+    self.make_node(key, key.len(), [])
+    self.put_child(node, key.byte(self.ends[node]), leaf)
+    self.own(leaf, key)
+  }
+
+  // Gives a node the value that comes next.
+  private var fn own(self, node: Int, key: String) {
+    self.texts[node] = key
+    self.values_at[node] = self.held.len()
+    self.owners.push(node)
+  }
+
+  private fn next_node(self) -> Int {
+    self.free.last() ?? self.texts.len()
+  }
+
+  private var fn make_node(self, text: String, end: Int, kids: List[Int]) {
+    match self.free.pop() {
+      some(node) -> {
+        self.texts[node] = text
+        self.ends[node] = end
+        self.kids[node] = kids
+      }
+      none -> {
+        self.texts.push(text)
+        self.ends.push(end)
+        self.kids.push(kids)
+        self.values_at.push(-1)
+      }
+    }
+  }
+
+  // Makes `kid` the child for a byte, instead of the one there was.
+  private var fn put_child(self, node: Int, byte: Int, kid: Int) {
+    let i = place_of_byte(self.kids[node], byte)
+    if i < self.kids[node].len() and self.kids[node][i] & 255 == byte {
+      self.kids[node][i] = (kid << 8) | byte
+    } else {
+      self.kids[node].insert(i, (kid << 8) | byte)
+    }
+  }
+
+  // ---------------------------------------------------------------- removing
+
+  // Takes a value out of `held`; the last one goes to its place.
+  private var fn drop_value(self, at: Int) {
+    let last = self.held.len() - 1
+    self.values_at[self.owners[at]] = -1
+    if at < last {
+      self.held[at] = self.held[last]
+      self.owners[at] = self.owners[last]
+      self.values_at[self.owners[at]] = at
+    }
+    self.held.truncate(last)
+    self.owners.truncate(last)
+  }
+
+  // Takes a node without children away from the one above it.
+  private var fn cut(self, parent: Int, node: Int, key: String) {
+    let _gone = self.kids[parent].remove_at(place_of_byte(self.kids[parent], key.byte(self.ends[parent])))
+    self.free_node(node)
+  }
+
+  // A node with one child and no value isn't needed: the child takes its place.
+  private var fn join(self, parent: Int, node: Int, key: String) {
+    self.put_child(parent, key.byte(self.ends[parent]), self.kids[node][0] >> 8)
+    self.free_node(node)
+  }
+
+  private var fn free_node(self, node: Int) {
+    self.texts[node] = ""
+    self.kids[node] = []
+    self.free.push(node)
+  }
+
+  /*
+    The nodes above a removed key may have been made with its text. They take the one of
+    a key that's still there, so that a long key doesn't stay in the memory.
+  */
+  private var fn forget(self, key: String) {
+    var made: List[Int] = []
+    var node = 0
+    var next = 0
+    while next >= 0 {
+      node = next
+      if self.texts[node] == key {
+        made.push(node)
+      }
+      next = self.ends[node] < key.len() ? self.child(node, key.byte(self.ends[node])) : -1
+    }
+    while self.values_at[node] < 0 and self.kids[node].len() > 0 {
+      node = self.kids[node][0] >> 8
+    }
+    for m in made {
+      self.texts[m] = self.texts[node]
+    }
+  }
+}
+
+// ================================================================ helpers
+
+// Where a byte is among the children of a node, or would be.
+private fn place_of_byte(kids: List[Int], byte: Int) -> Int {
+  var low = 0
+  var n = kids.len()
+  while n > 0 {
+    let half = (n + 1) / 2
+    low += kids[low + half - 1] & 255 < byte ? half : 0
+    n -= half
+  }
+  low
+}
+
+// How far two texts are the same: they are up to `from`, and past `end` it doesn't matter.
+private fn alike(a: String, b: String, from: Int, end: Int) -> Int {
+  let most = b.len() < end ? b.len() : end
+  var i = from
+  while i < most and a.byte(i) == b.byte(i) {
+    i += 1
+  }
+  i
+}

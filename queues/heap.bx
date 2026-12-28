@@ -1,0 +1,170 @@
+/*
+  queues/heap.bx: a pile whose first item is always the smallest.
+*/
+
+import sorted.order.{Sortable}
+
+/*
+  Give it things in any order, and take the smallest out each time: the next alarm, the
+  cheapest offer. It's quicker than keeping a list sorted, because only the first item
+  has to be known. In PHP: SplMinHeap.
+
+    var alarms: Heap[Int] = Heap.of([900, 730, 815])
+    alarms.first()                               // 730
+    alarms.remove_first()
+
+  `order` says which of two items goes first, for the largest first or for another rule:
+  Heap(order: fn(a: Int, b: Int) => a > b). Two items that are equal come out in any
+  order: PriorityQueue keeps the order they came in.
+*/
+type Heap[T: Sortable[T]] {
+  order: (fn(T, T) -> Bool)? = none
+
+  // The children of items[i] are items[2 * i + 1] and items[2 * i + 2], and never go before it.
+  items: List[T] = []
+
+  fn of(items: List[T]) -> Heap[T] {
+    var out: Heap[T] = Heap()
+    out.push_all(items)
+    out
+  }
+
+  fn len(self) -> Int {
+    self.items.len()
+  }
+
+  // The item that goes before all the others.
+  fn first(self) -> T? {
+    self.items.first()
+  }
+
+  var fn push(self, item: T) {
+    self.items.push(item)
+    self.items = risen(self.items, self.order, self.items.len() - 1)
+  }
+
+  // Many at once, quicker than one by one.
+  var fn push_all(self, items: List[T]) {
+    if items.len() < self.items.len() / 4 {
+      for i in items {
+        self.push(i)
+      }
+      return
+    }
+    for i in items {
+      self.items.push(i)
+    }
+    var i = self.items.len() / 2
+    while i > 0 {
+      i -= 1
+      self.items = sunk(self.items, self.order, i)
+    }
+  }
+
+  // Removes the first item. On an empty heap it does nothing.
+  var fn remove_first(self) {
+    match self.items.pop() {
+      some(last) -> if self.items.len() > 0 {
+        self.replace_first(last)
+      }
+      none -> {}
+    }
+  }
+
+  // Removes the first item and adds another: quicker than doing both. On an empty heap it only adds.
+  var fn replace_first(self, item: T) {
+    if self.items.len() == 0 {
+      self.items.push(item)
+      return
+    }
+    self.items[0] = item
+    self.items = sunk(self.items, self.order, 0)
+  }
+
+  // All the items, in order.
+  fn sorted(self) -> List[T] {
+    var out = self.items
+    match self.order {
+      some(f) -> out.sort_with(f)
+      none -> out.sort_with(fn(a, b) => a.before(b))
+    }
+    out
+  }
+
+  // All the items, in the order they're held: only the first one is in its place.
+  fn to_list(self) -> List[T] {
+    self.items
+  }
+
+  var fn clear(self) {
+    self.items = []
+  }
+}
+
+/*
+  `items = risen(items, ...)` works in place: nothing is copied. Item `from` goes up
+  past those it goes before.
+*/
+private fn risen[T: Sortable[T]](items: List[T], order: (fn(T, T) -> Bool)?, from: Int) -> List[T] {
+  var out = items
+  let item = out[from]
+  var at = from
+  match order {
+    some(f) -> while at > 0 and f(item, out[(at - 1) / 2]) {
+      out[at] = out[(at - 1) / 2]
+      at = (at - 1) / 2
+    }
+    none -> while at > 0 and item.before(out[(at - 1) / 2]) {
+      out[at] = out[(at - 1) / 2]
+      at = (at - 1) / 2
+    }
+  }
+  out[at] = item
+  out
+}
+
+/*
+  Item `from` goes down below those that go before it. It goes to the bottom first and
+  then up to its place: it came from the bottom, so that's nearly always near, and each
+  step down asks one question instead of two.
+*/
+private fn sunk[T: Sortable[T]](items: List[T], order: (fn(T, T) -> Bool)?, from: Int) -> List[T] {
+  var out = items
+  let item = out[from]
+  let n = out.len()
+  var at = from
+  match order {
+    some(f) -> {
+      while 2 * at + 2 < n {
+        let kid = f(out[2 * at + 2], out[2 * at + 1]) ? 2 * at + 2 : 2 * at + 1
+        out[at] = out[kid]
+        at = kid
+      }
+      if 2 * at + 1 < n {
+        out[at] = out[2 * at + 1]
+        at = 2 * at + 1
+      }
+      while at > from and f(item, out[(at - 1) / 2]) {
+        out[at] = out[(at - 1) / 2]
+        at = (at - 1) / 2
+      }
+    }
+    none -> {
+      while 2 * at + 2 < n {
+        let kid = out[2 * at + 2].before(out[2 * at + 1]) ? 2 * at + 2 : 2 * at + 1
+        out[at] = out[kid]
+        at = kid
+      }
+      if 2 * at + 1 < n {
+        out[at] = out[2 * at + 1]
+        at = 2 * at + 1
+      }
+      while at > from and item.before(out[(at - 1) / 2]) {
+        out[at] = out[(at - 1) / 2]
+        at = (at - 1) / 2
+      }
+    }
+  }
+  out[at] = item
+  out
+}

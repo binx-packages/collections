@@ -1,0 +1,130 @@
+/*
+  hashed/set.bx: things without order, each one once.
+*/
+
+/*
+  Texts or numbers, each one once: the tags of an article, who has already voted. In PHP
+  it's an array with the things as its keys.
+
+    var tags: Set[String] = Set.of(["coffee", "montreal"])
+    tags.add("coffee")                           // it was there: still two
+    tags.has("montreal")
+
+  The items come out in the order they were added. For items of a type of your own, or
+  to have them sorted, there's SortedSet.
+*/
+type Set[T: Key] {
+  held: Map[T, Bool] = {}
+
+  fn of(items: List[T]) -> Set[T] {
+    var out: Set[T] = Set()
+    out.add_all(items)
+    out
+  }
+
+  fn len(self) -> Int {
+    self.held.len()
+  }
+
+  fn has(self, item: T) -> Bool {
+    self.held.has(item)
+  }
+
+  // Adds the item. One that's already there changes nothing.
+  var fn add(self, item: T) {
+    self.held[item] = true
+  }
+
+  var fn add_all(self, items: List[T]) {
+    for i in items {
+      self.held[i] = true
+    }
+  }
+
+  // Removes the item. One that isn't there changes nothing.
+  var fn remove(self, item: T) {
+    self.held.remove(item)
+  }
+
+  fn items(self) -> List[T] {
+    self.held.keys()
+  }
+
+  // Keeps the items for which `wanted` says yes, and removes the others.
+  var fn keep(self, wanted: fn(T) -> Bool) {
+    var out: Map[T, Bool] = {}
+    for i in self.held.keys() {
+      if wanted(i) {
+        out[i] = true
+      }
+    }
+    self.held = out
+  }
+
+  var fn clear(self) {
+    self.held = {}
+  }
+
+  // ---------------------------------------------------------------- two sets
+
+  // What is in this one, in the other or in both.
+  fn union(self, other: Set[T]) -> Set[T] {
+    var out = self
+    out.add_all(other.items())
+    out
+  }
+
+  // What is in both.
+  fn intersect(self, other: Set[T]) -> Set[T] {
+    self.those(other, true)
+  }
+
+  // What is in this one and not in the other.
+  fn diff(self, other: Set[T]) -> Set[T] {
+    self.those(other, false)
+  }
+
+  // What is in only one of the two.
+  fn symmetric_diff(self, other: Set[T]) -> Set[T] {
+    self.diff(other).union(other.diff(self))
+  }
+
+  // Is everything of the other in this one?
+  fn has_all(self, other: Set[T]) -> Bool {
+    if other.len() > self.len() {
+      return false
+    }
+    for i in other.items() {
+      if not self.has(i) {
+        return false
+      }
+    }
+    true
+  }
+
+  // Is anything of the other in this one?
+  fn has_any(self, other: Set[T]) -> Bool {
+    for i in other.items() {
+      if self.has(i) {
+        return true
+      }
+    }
+    false
+  }
+
+  // The same items, in any order? `==` says the same.
+  fn same_as(self, other: Set[T]) -> Bool {
+    self.held == other.held
+  }
+
+  // The items that are in the other set, or those that aren't.
+  private fn those(self, other: Set[T], wanted: Bool) -> Set[T] {
+    var out: Set[T] = Set()
+    for i in self.items() {
+      if other.has(i) == wanted {
+        out.add(i)
+      }
+    }
+    out
+  }
+}

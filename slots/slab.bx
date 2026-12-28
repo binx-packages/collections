@@ -1,0 +1,144 @@
+/*
+  slots/slab.bx: a place to leave things, that gives a number for each.
+*/
+
+/*
+  You leave something and keep its number, as in a cloakroom: the open connections, the
+  players of a game. The number finds it at once, without a Map.
+
+    var players: Slab[Player] = Slab()
+    let ana = players.next_id()
+    players.add(Player("Ana"))
+    players.get(ana)
+
+  Numbers go 0, 1, 2. The place of something removed is used again, under another
+  number, so an old number doesn't find what came later. (Numbers of one place start
+  again after 2 billion things have been in it.)
+*/
+type Slab[T] {
+  // The things, side by side, and the slot of each.
+  held: List[T] = []
+  owners: List[Int] = []
+
+  // Slot by slot: where its thing is in `held`, or the next free slot (-1 for none).
+  slots: List[Int] = []
+
+  // How many times each slot was emptied, in 31 bits. An id is this number, then the slot in 32.
+  rounds: List[Int] = []
+  free: Int = -1
+
+  // Two equal ones can be held differently: this field makes `==` an error.
+  no_equals: (fn())? = none
+
+  fn len(self) -> Int {
+    self.held.len()
+  }
+
+  // The id that the next add() gives.
+  fn next_id(self) -> Int {
+    self.free < 0 ? self.slots.len() : (self.rounds[self.free] << 32) | self.free
+  }
+
+  // Keeps something, under the id that next_id() says.
+  var fn add(self, item: T) {
+    if self.free < 0 {
+      self.owners.push(self.slots.len())
+      self.slots.push(self.held.len())
+      self.rounds.push(0)
+    } else {
+      let slot = self.free
+      self.free = self.slots[slot]
+      self.owners.push(slot)
+      self.slots[slot] = self.held.len()
+    }
+    self.held.push(item)
+  }
+
+  fn has(self, id: Int) -> Bool {
+    self.place(id) >= 0
+  }
+
+  fn get(self, id: Int) -> T? {
+    let at = self.place(id)
+    if at < 0 {
+      return none
+    }
+    self.held[at]
+  }
+
+  // Replaces what is under an id. When there's nothing under it, nothing changes.
+  var fn put(self, id: Int, item: T) {
+    let at = self.place(id)
+    if at >= 0 {
+      self.held[at] = item
+    }
+  }
+
+  // Changes what is under an id, in place: players.change(ana, fn(p) => p.moved(3)).
+  var fn change(self, id: Int, f: fn(T) -> T) {
+    let at = self.place(id)
+    if at < 0 {
+      return
+    }
+    // It goes to the end of the list and comes back, so that `f` gets the only copy.
+    let last = self.held.len() - 1
+    if at < last {
+      self.held.push(self.held[at])
+      self.held[at] = self.held[last]
+      self.held[at] = f(self.held.remove_at(last + 1))
+    } else {
+      self.held.push(f(self.held.remove_at(last)))
+    }
+  }
+
+  // Removes what is under an id. When there's nothing under it, nothing changes.
+  var fn remove(self, id: Int) {
+    let at = self.place(id)
+    if at < 0 {
+      return
+    }
+    // The last one takes its place.
+    let last = self.held.len() - 1
+    self.held[at] = self.held[last]
+    self.owners[at] = self.owners[last]
+    self.slots[self.owners[at]] = at
+    self.held.truncate(last)
+    self.owners.truncate(last)
+
+    let slot = id & 0xFFFFFFFF
+    self.slots[slot] = self.free
+    self.rounds[slot] = (self.rounds[slot] + 1) & 0x7FFFFFFF
+    self.free = slot
+  }
+
+  // Every id, in the order of items().
+  fn ids(self) -> List[Int] {
+    var out: List[Int] = []
+    for slot in self.owners {
+      out.push((self.rounds[slot] << 32) | slot)
+    }
+    out
+  }
+
+  // Everything it holds. A remove() changes the order.
+  fn items(self) -> List[T] {
+    self.held
+  }
+
+  // Removes everything. The old ids find nothing from now on.
+  var fn clear(self) {
+    for id in self.ids() {
+      self.remove(id)
+    }
+  }
+
+  // Where the thing of an id is in `held`; -1 when the id is unknown or old.
+  private fn place(self, id: Int) -> Int {
+    let slot = id & 0xFFFFFFFF
+    if id < 0 or slot >= self.slots.len() or self.rounds[slot] != id >> 32 {
+      return -1
+    }
+    let at = self.slots[slot]
+    at >= 0 and at < self.owners.len() and self.owners[at] == slot ? at : -1
+  }
+}

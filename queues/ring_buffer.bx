@@ -1,0 +1,77 @@
+/*
+  queues/ring_buffer.bx: the last so many things, and no more.
+*/
+
+import queues.deque.{Deque}
+
+/*
+  Keeps the newest items and lets go of the oldest: the last 100 lines of a log, the
+  temperatures of the last hour. It never grows past its size.
+
+    var log: RingBuffer[String] = RingBuffer.of_size(100)
+    log.push("started")
+    log.to_list()                                // the oldest first
+*/
+type RingBuffer[T] {
+  size: Int
+  held: Deque[T] = Deque()
+
+  // One that keeps this many items: at least 1.
+  fn of_size(size: Int) -> RingBuffer[T] {
+    if size < 1 {
+      panic("a RingBuffer keeps at least 1 item, not {size}")
+    }
+    RingBuffer(size)
+  }
+
+  fn len(self) -> Int {
+    self.held.len()
+  }
+
+  // Will the next push() let go of an item?
+  fn is_full(self) -> Bool {
+    self.held.len() >= self.size
+  }
+
+  // Adds an item. When the buffer is full, the oldest one goes.
+  var fn push(self, item: T) {
+    if self.is_full() {
+      self.held.remove_first()
+    }
+    self.held.push(item)
+  }
+
+  // The oldest item.
+  fn first(self) -> T? {
+    self.held.first()
+  }
+
+  // The newest item.
+  fn last(self) -> T? {
+    self.held.last()
+  }
+
+  // The item number `i`, the oldest being 0. `none` when there aren't that many.
+  fn at(self, i: Int) -> T? {
+    self.held.at(i)
+  }
+
+  // Removes the oldest item, when it has been dealt with.
+  var fn remove_first(self) {
+    self.held.remove_first()
+  }
+
+  // The newest `n` items, the oldest of them first.
+  fn latest(self, n: Int) -> List[T] {
+    let from = n < 0 ? self.len() : n > self.len() ? 0 : self.len() - n
+    self.held.slice(from, self.len())
+  }
+
+  fn to_list(self) -> List[T] {
+    self.held.to_list()
+  }
+
+  var fn clear(self) {
+    self.held.clear()
+  }
+}

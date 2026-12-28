@@ -1,0 +1,412 @@
+/*
+  sorted_map_test.bx: SortedMap, its ranges and its cursors, against a sorted List and a Map.
+*/
+
+import collections.{Entry, SortedMap, Sortable, sorted, to_map}
+import tests.tools.{Random, check_tree, stopped}
+import time
+
+// ================================================================ a plain model
+
+// The same map the slow way: its keys in a sorted List.
+type Model {
+  descending: Bool
+  keys: List[Int] = []
+  values: Map[Int, Int] = {}
+
+  fn before(self, a: Int, b: Int) -> Bool {
+    self.descending ? a > b : a < b
+  }
+
+  fn rank(self, key: Int) -> Int {
+    var n = 0
+    while n < self.keys.len() and self.before(self.keys[n], key) {
+      n += 1
+    }
+    n
+  }
+
+  var fn put(self, key: Int, value: Int) {
+    if not self.values.has(key) {
+      self.keys.insert(self.rank(key), key)
+    }
+    self.values[key] = value
+  }
+
+  var fn remove(self, key: Int) {
+    if self.values.has(key) {
+      let _gone = self.keys.remove_at(self.rank(key))
+      self.values.remove(key)
+    }
+  }
+
+  fn entry(self, i: Int) -> Entry[Int, Int]? {
+    if i < 0 or i >= self.keys.len() {
+      return none
+    }
+    Entry(self.keys[i], self.values[self.keys[i]] ?? -1)
+  }
+}
+
+fn compare(m: SortedMap[Int, Int], model: Model) {
+  check_tree(m.tree)
+  assert_eq(m.len(), model.keys.len())
+  assert_eq(m.keys(), model.keys)
+  var values: List[Int] = []
+  for k in model.keys {
+    values.push(model.values[k] ?? -1)
+  }
+  assert_eq(m.values(), values)
+}
+
+fn compare_reads(m: SortedMap[Int, Int], model: Model, key: Int, other: Int) {
+  let rank = model.rank(key)
+  let has = model.values.has(key)
+  let through = has ? rank + 1 : rank
+  assert_eq(m.has(key), has)
+  assert_eq(m.get(key), model.values[key])
+  assert_eq(m.ceiling(key), model.entry(rank))
+  assert_eq(m.floor(key), model.entry(through - 1))
+  assert_eq(m.lower(key), model.entry(rank - 1))
+  assert_eq(m.higher(key), model.entry(through))
+  assert_eq(m.at(rank), model.entry(rank))
+  assert_eq(m.position(key) ?? -1, has ? rank : -1)
+  assert_eq(m.first(), model.entry(0))
+  assert_eq(m.last(), model.entry(model.keys.len() - 1))
+
+  let end = model.rank(other)
+  let part = m.from(key).before(other)
+  let wanted = end > rank ? model.keys.slice(rank, end) : []
+  assert_eq(part.keys(), wanted)
+  assert_eq(part.len(), wanted.len())
+  assert_eq(m.after(key).len(), model.keys.len() - through)
+  assert_eq(m.through(key).len(), through)
+  assert_eq(m.before(key).keys(), model.keys.slice(0, rank))
+}
+
+// ================================================================ thousands of random changes
+
+fn random_changes(m0: SortedMap[Int, Int], descending: Bool, seed: Int, steps: Int, span: Int) {
+  var m = m0
+  var model = Model(descending)
+  var r = Random(seed)
+  for step in 0..steps {
+    // It grows for a while, then shrinks, twice.
+    let growing = (step * 4 / steps) % 2 == 0
+    r.next(100)
+    let what = r.n
+    r.next(span)
+    let key = r.n
+    if what < (growing ? 70 : 20) {
+      m.put(key, step)
+      model.put(key, step)
+    } else if what < 90 {
+      m.remove(key)
+      model.remove(key)
+    } else if what < 93 {
+      m.remove_first()
+      if model.keys.len() > 0 {
+        model.remove(model.keys[0])
+      }
+    } else if what < 96 {
+      m.remove_last()
+      if model.keys.len() > 0 {
+        model.remove(model.keys[model.keys.len() - 1])
+      }
+    } else {
+      m.change(key, 7, fn(n) => n + 1)
+      model.put(key, (model.values[key] ?? 7) + 1)
+    }
+    if step % 50 == 0 {
+      r.next(span)
+      compare_reads(m, model, key, r.n)
+    }
+    if step % 250 == 0 {
+      compare(m, model)
+    }
+  }
+  compare(m, model)
+
+  // To the last one.
+  for k in model.keys {
+    m.remove(k)
+  }
+  assert_eq(m.len(), 0)
+  check_tree(m.tree)
+  assert_eq(m.first(), none)
+  m.put(5, 5)
+  assert_eq(m.keys(), [5])
+}
+
+fn test_random_changes_with_narrow_leaves() {
+  random_changes(SortedMap(width: 16), false, 1, 20_000, 3_000)
+  random_changes(SortedMap(width: 1), false, 2, 20_000, 1_000_000)
+}
+
+fn test_random_changes_with_the_usual_width() {
+  random_changes(SortedMap(), false, 3, 20_000, 1_000_000)
+}
+
+fn test_random_changes_in_an_order_of_ones_own() {
+  random_changes(SortedMap(order: fn(a: Int, b: Int) => a > b, width: 16), true, 4, 20_000, 5_000)
+}
+
+fn test_wide_leaves() {
+  random_changes(SortedMap(width: 1000), false, 5, 5_000, 100_000)
+}
+
+// Three levels of branches, up and down again, from both ends and from the middle.
+fn test_a_deep_tree() {
+  let n = 20_000
+  for way in 0..4 {
+    var m: SortedMap[Int, Int] = SortedMap(width: 16)
+    for i in 0..n {
+      let key = if way == 0 { i } else if way == 1 { n - 1 - i } else { (i * 7919) % n }
+      m.put(key, key * 2)
+    }
+    check_tree(m.tree)
+    assert(m.tree.levels >= 3)
+    assert_eq(m.len(), n)
+    for i in 0..n {
+      assert_eq(m.get(i), i * 2)
+    }
+    for i in 0..n - 100 {
+      if way == 0 {
+        m.remove_first()
+      } else if way == 1 {
+        m.remove_last()
+      } else if way == 2 {
+        m.remove((i * 6007) % n)
+      } else {
+        m.tree.remove_rank(m.len() / 2)
+      }
+      if i % 500 == 0 {
+        check_tree(m.tree)
+      }
+    }
+    check_tree(m.tree)
+    assert_eq(m.len(), 100)
+    assert_eq(m.cursor().left, 100)
+
+    // The places of what was removed are used again.
+    let leaves = m.tree.keys.len()
+    let branches = m.tree.sizes.len()
+    for i in 0..n / 4 {
+      m.put(i, i)
+    }
+    check_tree(m.tree)
+    assert(m.tree.keys.len() <= leaves)
+    assert(m.tree.sizes.len() <= branches)
+  }
+}
+
+// ================================================================ ranges
+
+fn cities() -> SortedMap[String, Int] {
+  SortedMap.of([
+    Entry("Montreal", 1_762_949),
+    Entry("Laval", 438_366),
+    Entry("Gatineau", 291_041),
+    Entry("Quebec", 549_459),
+    Entry("Sherbrooke", 172_950),
+    Entry("Levis", 149_683),
+  ])
+}
+
+fn test_ranges() {
+  let m = cities()
+  assert_eq(m.keys(), ["Gatineau", "Laval", "Levis", "Montreal", "Quebec", "Sherbrooke"])
+  assert_eq(m.from("L").before("M").keys(), ["Laval", "Levis"])
+  assert_eq(m.from("Laval").through("Montreal").keys(), ["Laval", "Levis", "Montreal"])
+  assert_eq(m.after("Laval").before("Montreal").keys(), ["Levis"])
+  assert_eq(m.before("Laval").keys(), ["Gatineau"])
+  assert_eq(m.through("Laval").values(), [291_041, 438_366])
+  assert_eq(m.backwards().keys(), ["Sherbrooke", "Quebec", "Montreal", "Levis", "Laval", "Gatineau"])
+  assert_eq(m.backwards().limit(2).keys(), ["Sherbrooke", "Quebec"])
+  assert_eq(m.backwards().skip(4).values(), [438_366, 291_041])
+  assert_eq(m.backwards().skip(1).limit(2).backwards().keys(), ["Montreal", "Quebec"])
+  assert_eq(m.range().skip(2).limit(2).keys(), ["Levis", "Montreal"])
+  assert_eq(m.range().skip(-1).limit(100).len(), 6)
+  assert_eq(m.range().skip(100).len(), 0)
+  assert_eq(m.range().limit(-1).keys(), [])
+
+  let l = m.from("L").before("M")
+  assert_eq(l.first(), Entry("Laval", 438_366))
+  assert_eq(l.last(), Entry("Levis", 149_683))
+  assert_eq(l.backwards().first(), Entry("Levis", 149_683))
+  assert_eq(l.entries(), [Entry("Laval", 438_366), Entry("Levis", 149_683)])
+
+  // Nothing between, and the wrong way round.
+  let nothing = m.from("M").before("L")
+  assert_eq(nothing.len(), 0)
+  assert_eq(nothing.first(), none)
+  assert_eq(nothing.keys(), [])
+  assert_eq(nothing.values(), [])
+  assert(not nothing.cursor().here())
+}
+
+fn test_fold_and_collect() {
+  let m = cities()
+  assert_eq(m.fold(0, fn(sum, _city, people) => sum + people), 3_364_448)
+  assert_eq(m.before("M").fold("", fn(out, city, _people) => "{out}{city.slice(0, 1)}"), "GLL")
+  let few = m.backwards().limit(3).collect()
+  assert_eq(few.keys(), ["Montreal", "Quebec", "Sherbrooke"])
+}
+
+fn test_a_cursor_walks_the_map_as_it_was() {
+  for width in [16, 64] {
+    var m: SortedMap[Int, Int] = SortedMap(width: width)
+    for i in 0..500 {
+      m.put(i, i)
+    }
+    var seen: List[Int] = []
+    var c = m.cursor()
+    while c.here() {
+      if c.key() % 3 == 0 {
+        m.remove(c.key())
+      }
+      seen.push(c.value())
+      c.next()
+    }
+    assert_eq(seen.len(), 500)
+    assert_eq(m.len(), 333)
+    check_tree(m.tree)
+
+    var back = m.backwards().cursor()
+    var last = 1_000
+    var n = 0
+    while back.here() {
+      assert(back.key() < last)
+      last = back.key()
+      n += 1
+      back.next()
+    }
+    assert_eq(n, 333)
+  }
+}
+
+// ================================================================ many at once
+
+fn test_keep_and_remove_between() {
+  var m: SortedMap[Int, String] = SortedMap(width: 16)
+  for i in 0..1_000 {
+    m.put(i, "order {i}")
+  }
+  m.remove_between(100, 900)
+  assert_eq(m.len(), 200)
+  assert_eq(m.at(100), Entry(900, "order 900"))
+  check_tree(m.tree)
+  m.remove_between(950, 100)
+  assert_eq(m.len(), 200)
+
+  m.keep(fn(k, _v) => k % 2 == 0)
+  assert_eq(m.len(), 100)
+  assert(not m.has(901))
+  check_tree(m.tree)
+
+  m.clear()
+  assert_eq(m.len(), 0)
+  assert_eq(m.keys(), [])
+  assert_eq(m.position(1), none)
+  assert_eq(m.floor(1), none)
+  m.remove(1)
+  m.remove_first()
+  m.remove_last()
+  assert_eq(m.last(), none)
+}
+
+fn test_a_copy_is_a_copy() {
+  var a: SortedMap[Int, Int] = SortedMap(width: 16)
+  for i in 0..1_000 {
+    a.put(i, i)
+  }
+  let before = a
+  for i in 0..1_000 {
+    a.put(i, 0)
+  }
+  for i in 0..500 {
+    a.remove(i * 2)
+  }
+  assert_eq(before.len(), 1_000)
+  assert_eq(before.get(500), 500)
+  assert_eq(a.len(), 500)
+  check_tree(before.tree)
+}
+
+// ================================================================ keys of every kind
+
+type Flight implements Sortable[Flight] {
+  city: String
+  day: Int
+
+  fn before(self, other: Flight) -> Bool {
+    self.city < other.city or (self.city == other.city and self.day < other.day)
+  }
+}
+
+fn test_keys_of_a_type_of_ones_own() {
+  var seats: SortedMap[Flight, Int] = SortedMap()
+  for day in [3, 1, 2] {
+    seats.put(Flight("Quebec", day), day * 10)
+    seats.put(Flight("Laval", day), day)
+  }
+  assert_eq(seats.len(), 6)
+  assert_eq(seats.from(Flight("Quebec", 0)).values(), [10, 20, 30])
+  assert_eq(seats.floor(Flight("Laval", 9)), Entry(Flight("Laval", 3), 3))
+}
+
+fn test_floats_decimals_and_times() {
+  let zero = 0.0
+  let nan = zero / zero
+  let floats: SortedMap[Float, String] = SortedMap.of([
+    Entry(2.5, "b"),
+    Entry(nan, "last"),
+    Entry(-1.0, "a"),
+    Entry(nan, "the same"),
+  ])
+  assert_eq(floats.values(), ["a", "b", "the same"])
+  assert_eq(floats.get(nan), "the same")
+  assert_eq(floats.floor(100.0), Entry(2.5, "b"))
+
+  var gst: SortedMap[Decimal, String] = SortedMap()
+  gst.put(9.975, "QST")
+  gst.put(5.00, "GST")
+  gst.put(5.0, "GST")
+  assert_eq(gst.values(), ["GST", "QST"])
+
+  let day = time.date_time(2026, 12, 28, 9, 0, 0)
+  var agenda: SortedMap[time.Time, String] = SortedMap()
+  agenda.put(day.add_hours(2), "meeting")
+  agenda.put(day, "coffee")
+  assert_eq(agenda.from(day.add_minutes(1)).values(), ["meeting"])
+}
+
+fn test_a_list_inside_is_changed_in_place() {
+  var m: SortedMap[String, List[Int]] = SortedMap()
+  m.change("Ana", [], fn(list) {
+    var out = list
+    out.push(1)
+    out
+  })
+  m.change("Ana", [], fn(list) {
+    var out = list
+    out.push(2)
+    out
+  })
+  assert_eq(m.get("Ana"), [1, 2])
+}
+
+fn test_a_cursor_past_the_end_says_so() {
+  let why = stopped(fn() {
+    let m: SortedMap[Int, Int] = SortedMap()
+    let _key = m.cursor().key()
+  })
+  assert(why.contains("ask here() before key() and value()"))
+}
+
+fn test_from_and_to_a_map() {
+  let m = sorted({"latte": 525, "croissant": 350})
+  assert_eq(m.entries(), [Entry("croissant", 350), Entry("latte", 525)])
+  assert_eq(m.keys(), ["croissant", "latte"])
+  assert_eq(to_map(m).keys(), ["croissant", "latte"])
+}

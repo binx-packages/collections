@@ -1,0 +1,51 @@
+/*
+  bits/words.bx: 64 yes-or-no answers in one Int.
+*/
+
+// All 64 bits on.
+let FULL = -1
+
+// How many bits are on.
+fn count_ones(word: Int) -> Int {
+  let pairs = word -% ((word >> 1) & 0x5555555555555555)
+  let fours = (pairs & 0x3333333333333333) + ((pairs >> 2) & 0x3333333333333333)
+  let bytes = (fours + (fours >> 4)) & 0x0F0F0F0F0F0F0F0F
+  ((bytes *% 0x0101010101010101) >> 56) & 127
+}
+
+// The number of the lowest bit that's on, from 0; 64 when none is.
+fn lowest(word: Int) -> Int {
+  count_ones((word & (0 -% word)) -% 1)
+}
+
+// The number of the highest bit that's on; -1 when none is.
+fn highest(word: Int) -> Int {
+  var at = -1
+  var rest = word
+  if rest < 0 {
+    return 63
+  }
+  var step = 32
+  while step > 0 {
+    if rest >> step != 0 {
+      at += step
+      rest = rest >> step
+    }
+    step /= 2
+  }
+  at + rest
+}
+
+// The number of the bit that is on after `n` others that are.
+fn nth_one(word: Int, n: Int) -> Int {
+  var rest = word
+  for _i in 0..n {
+    rest = rest & (rest -% 1)
+  }
+  lowest(rest)
+}
+
+// The lowest `n` bits on, 0 to 64.
+fn first_ones(n: Int) -> Int {
+  n >= 64 ? FULL : (1 << n) -% 1
+}

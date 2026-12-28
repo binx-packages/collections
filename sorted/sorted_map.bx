@@ -1,0 +1,220 @@
+/*
+  sorted/sorted_map.bx: a Map whose keys are always in order.
+*/
+
+import sorted.entry.{Entry}
+import sorted.order.{Sortable}
+import sorted.range.{Cursor, Range}
+import sorted.tree.{Tree, has_key, holds, place_of, rank_of, value_of, way, with, without}
+
+/*
+  A map sorted by its keys, whatever order they arrive in: a price list by code, a
+  calendar by date, scores. Finding, adding and removing look at a few dozen keys, also
+  among millions.
+
+    var prices: SortedMap[String, Int] = SortedMap()
+    prices.put("latte", 525)
+    prices.from("c").before("m").keys()
+
+  `order` says which of two keys goes first, when it isn't the smallest. `width` is how
+  many entries are kept side by side: 16, 32, 64, 128 or 256 (another number goes up to
+  the next of these). Wider is a little better for reading many entries, narrower for
+  changes to a map that has copies.
+*/
+type SortedMap[K: Sortable[K], V] {
+  order: (fn(K, K) -> Bool)? = none
+  width: Int = 64
+  tree: Tree[K, V] = Tree()
+
+  // A sorted map with these entries. With the same key twice, the later one stays.
+  fn of(entries: List[Entry[K, V]]) -> SortedMap[K, V] {
+    var out: SortedMap[K, V] = SortedMap()
+    out.put_all(entries)
+    out
+  }
+
+  // ---------------------------------------------------------------- one entry
+
+  fn len(self) -> Int {
+    self.tree.count
+  }
+
+  fn has(self, key: K) -> Bool {
+    has_key(self.tree, self.order, key)
+  }
+
+  fn get(self, key: K) -> V? {
+    value_of(self.tree, self.order, key)
+  }
+
+  // Adds the key, or replaces its value.
+  var fn put(self, key: K, value: V) {
+    self.tree = with(self.tree, self.order, self.width, key, value)
+  }
+
+  var fn put_all(self, entries: List[Entry[K, V]]) {
+    for e in entries {
+      self.put(e.key, e.value)
+    }
+  }
+
+  /*
+    Changes a value where it is: counts.change("latte", 0, fn(n) => n + 1). A missing
+    key starts from `missing`. A list or a Map inside is changed in place, where taking
+    it out with get() and putting it back would copy it.
+  */
+  var fn change(self, key: K, missing: V, f: fn(V) -> V) {
+    self.tree.start(self.width)
+    let path = way(self.tree, self.order, key)
+    let leaf = self.tree.leaf_on(path)
+    let at = place_of(self.tree.keys[leaf], self.order, key)
+    if holds(self.tree.keys[leaf], self.order, at, key) {
+      self.tree.change(leaf, at, f)
+    } else {
+      self.tree.add(path, leaf, at, key, f(missing))
+    }
+  }
+
+  // Removes the key. One that isn't there changes nothing.
+  var fn remove(self, key: K) {
+    self.tree = without(self.tree, self.order, key)
+  }
+
+  // ---------------------------------------------------------------- the ends
+
+  fn first(self) -> Entry[K, V]? {
+    self.tree.entry(0)
+  }
+
+  fn last(self) -> Entry[K, V]? {
+    self.tree.entry(self.tree.count - 1)
+  }
+
+  var fn remove_first(self) {
+    if self.tree.count > 0 {
+      self.tree.remove_rank(0)
+    }
+  }
+
+  var fn remove_last(self) {
+    if self.tree.count > 0 {
+      self.tree.remove_rank(self.tree.count - 1)
+    }
+  }
+
+  // ---------------------------------------------------------------- the nearest
+
+  // The last entry that doesn't go after `key`: the price in force on a day.
+  fn floor(self, key: K) -> Entry[K, V]? {
+    self.tree.entry(rank_of(self.tree, self.order, key, true) - 1)
+  }
+
+  // The first entry that doesn't go before `key`: the next departure.
+  fn ceiling(self, key: K) -> Entry[K, V]? {
+    self.tree.entry(rank_of(self.tree, self.order, key, false))
+  }
+
+  // The last entry before `key`, which is left out.
+  fn lower(self, key: K) -> Entry[K, V]? {
+    self.tree.entry(rank_of(self.tree, self.order, key, false) - 1)
+  }
+
+  // The first entry after `key`, which is left out.
+  fn higher(self, key: K) -> Entry[K, V]? {
+    self.tree.entry(rank_of(self.tree, self.order, key, true))
+  }
+
+  // ---------------------------------------------------------------- by number
+
+  // The entry number `i`, from 0. `none` when there aren't that many.
+  fn at(self, i: Int) -> Entry[K, V]? {
+    self.tree.entry(i)
+  }
+
+  // Which number a key has: its rank, from 0.
+  fn position(self, key: K) -> Int? {
+    if not self.has(key) {
+      return none
+    }
+    rank_of(self.tree, self.order, key, false)
+  }
+
+  // ---------------------------------------------------------------- many
+
+  fn keys(self) -> List[K] {
+    self.tree.keys_of(0, self.tree.count)
+  }
+
+  fn values(self) -> List[V] {
+    self.tree.values_of(0, self.tree.count)
+  }
+
+  fn entries(self) -> List[Entry[K, V]] {
+    self.range().entries()
+  }
+
+  // All of it, to be narrowed.
+  fn range(self) -> Range[K, V] {
+    Range(self.tree, self.order, self.width, 0, self.tree.count)
+  }
+
+  // From this key on.
+  fn from(self, key: K) -> Range[K, V] {
+    self.range().from(key)
+  }
+
+  // After this key, which is left out.
+  fn after(self, key: K) -> Range[K, V] {
+    self.range().after(key)
+  }
+
+  // Up to this key, which is left out.
+  fn before(self, key: K) -> Range[K, V] {
+    self.range().before(key)
+  }
+
+  // Up to this key, which is in.
+  fn through(self, key: K) -> Range[K, V] {
+    self.range().through(key)
+  }
+
+  // From the last to the first.
+  fn backwards(self) -> Range[K, V] {
+    self.range().backwards()
+  }
+
+  fn cursor(self) -> Cursor[K, V] {
+    self.range().cursor()
+  }
+
+  // One answer from all the entries: `step` gets the answer so far, a key and its value.
+  fn fold[A](self, start: A, step: fn(A, K, V) -> A) -> A {
+    self.range().fold(start, step)
+  }
+
+  // Keeps the entries for which `wanted` says yes, and removes the others.
+  var fn keep(self, wanted: fn(K, V) -> Bool) {
+    var out: Tree[K, V] = Tree()
+    var c = self.cursor()
+    while c.here() {
+      if wanted(c.key(), c.value()) {
+        out = with(out, self.order, self.width, c.key(), c.value())
+      }
+      c.next()
+    }
+    self.tree = out
+  }
+
+  // Removes the entries from one key up to another, which is left out.
+  var fn remove_between(self, from: K, to: K) {
+    let start = rank_of(self.tree, self.order, from, false)
+    let end = rank_of(self.tree, self.order, to, false)
+    for _i in start..end {
+      self.tree.remove_rank(start)
+    }
+  }
+
+  var fn clear(self) {
+    self.tree = Tree()
+  }
+}

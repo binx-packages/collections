@@ -1,0 +1,195 @@
+/*
+  bits_test.bx: BitSet, against a List of yes or no.
+*/
+
+import bits.words
+import collections.{BitSet}
+import tests.tools.{Random, stopped}
+
+fn compare(b: BitSet, model: List[Bool]) {
+  var items: List[Int] = []
+  for i in 0..model.len() {
+    if model[i] {
+      items.push(i)
+    }
+  }
+  assert_eq(b.items(), items)
+  assert_eq(b.len(), items.len())
+  assert_eq(b.first(), items.first())
+  assert_eq(b.last(), items.last())
+  assert(BitSet.from_bytes(b.to_bytes()).same_as(b))
+}
+
+fn test_random_changes() {
+  let span = 400
+  var b = BitSet()
+  var model = List.filled(span, false)
+  var r = Random(1)
+  for step in 0..8_000 {
+    r.next(100)
+    let what = r.n
+    r.next(span)
+    let n = r.n
+    r.next(span)
+    let other = r.n
+    if what < 40 {
+      b.add(n)
+      model[n] = true
+    } else if what < 75 {
+      b.remove(n)
+      model[n] = false
+    } else if what < 90 {
+      b.flip(n)
+      model[n] = not model[n]
+    } else if what < 93 {
+      b.add_range(n, other)
+      for i in n..other {
+        model[i] = true
+      }
+    } else if what < 97 {
+      b.remove_range(n, other)
+      for i in n..other {
+        model[i] = false
+      }
+    }
+
+    // The nearest, and how many between, one number at a time.
+    var next = n
+    while next < span and not model[next] {
+      next += 1
+    }
+    assert_eq(b.next(n) ?? span, next)
+    var previous = n
+    while previous >= 0 and not model[previous] {
+      previous -= 1
+    }
+    assert_eq(b.previous(n) ?? -1, previous)
+    var free = n
+    while free < span and model[free] {
+      free += 1
+    }
+    assert(b.next_free(n) == free or (free == span and b.next_free(n) >= span))
+    var between = 0
+    for i in n..other {
+      between += model[i] ? 1 : 0
+    }
+    assert_eq(b.count_between(n, other), between)
+    assert_eq(b.has(n), model[n])
+    if step % 100 == 0 {
+      compare(b, model)
+    }
+  }
+}
+
+fn some_numbers(seed: Int, n: Int, span: Int) -> List[Int] {
+  var out: List[Int] = []
+  var r = Random(seed)
+  for _i in 0..n {
+    r.next(span)
+    out.push(r.n)
+  }
+  out
+}
+
+fn test_two_sets() {
+  // One is longer than the other, both ways round.
+  for spans in [[1_000, 300], [300, 1_000], [500, 500]] {
+    let xs = some_numbers(spans[0], 200, spans[0])
+    let ys = some_numbers(spans[1] + 1, 200, spans[1])
+    let a = BitSet.of(xs)
+    let b = BitSet.of(ys)
+    var union: List[Int] = []
+    var both: List[Int] = []
+    var only: List[Int] = []
+    var one: List[Int] = []
+    for i in 0..1_000 {
+      let here = xs.contains(i)
+      let there = ys.contains(i)
+      if here or there {
+        union.push(i)
+      }
+      if here and there {
+        both.push(i)
+      }
+      if here and not there {
+        only.push(i)
+      }
+      if here != there {
+        one.push(i)
+      }
+    }
+    assert_eq(a.union(b).items(), union)
+    assert_eq(a.intersect(b).items(), both)
+    assert_eq(a.diff(b).items(), only)
+    assert_eq(a.symmetric_diff(b).items(), one)
+    assert_eq(a.union(b).len(), union.len())
+    assert(a.has_any(b))
+    assert(not a.diff(b).has_any(b))
+    assert(a.union(b).has_all(b))
+    assert(not b.has_all(a))
+    assert(a.union(b).same_as(b.union(a)))
+    assert(not a.same_as(b))
+  }
+}
+
+fn test_the_edges() {
+  var b = BitSet()
+  assert_eq(b.first(), none)
+  assert_eq(b.last(), none)
+  assert_eq(b.next_free(-3), 0)
+  assert_eq(b.next_free(70), 70)
+  assert_eq(b.previous(-1), none)
+  assert(not b.has(-1))
+  b.remove(-1)
+  b.remove(500)
+  b.add_range(5, 5)
+  b.remove_range(0, 10)
+  assert_eq(b.count_between(0, 10), 0)
+  assert_eq(b.to_bytes().len(), 0)
+  assert_eq(BitSet.from_bytes(b.to_bytes()).len(), 0)
+
+  b.add_range(0, 64)
+  assert_eq(b.len(), 64)
+  assert_eq(b.next_free(0), 64)
+  assert_eq(b.last(), 63)
+  b.remove(63)
+  assert_eq(b.next_free(10), 63)
+  b.add(200)
+  b.remove(200)
+  assert_eq(b.last(), 62)
+  assert_eq(b.next(64), none)
+  assert_eq(b.next(-5), 0)
+  assert_eq(b.to_bytes().hex(), "ffffffffffffff7f")
+  b.clear()
+  assert_eq(b.items(), [])
+  assert_eq(BitSet.between(62, 66).items(), [62, 63, 64, 65])
+}
+
+// A number from outside can't fill the memory.
+fn test_the_limit() {
+  let small = BitSet(limit: 1_000)
+  assert(small.fits(999))
+  assert(not small.fits(1_000))
+  assert(not small.fits(-1))
+  for n in [1_000, -1, 9_000_000_000_000] {
+    let why = stopped(fn() {
+      var b = small
+      b.add(n)
+    })
+    assert(why.contains("{n} can't be in this BitSet: its numbers go from 0 to 999"))
+  }
+}
+
+fn test_one_word() {
+  assert_eq(words.count_ones(0), 0)
+  assert_eq(words.count_ones(-1), 64)
+  assert_eq(words.lowest(0), 64)
+  assert_eq(words.highest(0), -1)
+  for i in 0..64 {
+    assert_eq(words.lowest(1 << i), i)
+    assert_eq(words.highest(1 << i), i)
+    assert_eq(words.count_ones(words.first_ones(i)), i)
+    assert_eq(words.nth_one(-1, i), i)
+  }
+  assert_eq(words.first_ones(64), -1)
+}

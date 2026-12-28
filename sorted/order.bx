@@ -1,0 +1,44 @@
+/*
+  sorted/order.bx: which of two things goes first.
+
+  Numbers, texts and times know it. A type of your own says it by implementing
+  Sortable.
+*/
+
+import time
+
+/*
+  What a sorted collection asks of its keys: does this one go before the other? Two
+  keys where neither goes before the other are the same key.
+*/
+interface Sortable[T] {
+  fn before(self, other: T) -> Bool
+}
+
+extend Int implements Sortable[Int] {
+  fn before(self, other: Int) -> Bool {
+    self < other
+  }
+}
+
+extend String implements Sortable[String] {
+  fn before(self, other: String) -> Bool {
+    self < other
+  }
+}
+
+// A NaN goes last, as in a List's sort, and is the same key as another NaN.
+extend Float implements Sortable[Float] {
+  fn before(self, other: Float) -> Bool {
+    self < other or (other.is_nan() and not self.is_nan())
+  }
+}
+
+extend Decimal implements Sortable[Decimal] {
+  fn before(self, other: Decimal) -> Bool {
+    self < other
+  }
+}
+
+// time.Time has a `before` of its own.
+extend time.Time implements Sortable[time.Time] {}

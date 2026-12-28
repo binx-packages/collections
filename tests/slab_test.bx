@@ -1,0 +1,90 @@
+/*
+  slab_test.bx: Slab, against a Map from each id to its thing.
+*/
+
+import collections.{Slab}
+import tests.tools.{Random}
+
+fn test_a_slab_against_a_map() {
+  var s: Slab[Int] = Slab()
+  var model: Map[Int, Int] = {}
+  var old: List[Int] = []
+  var r = Random(1)
+  for step in 0..10_000 {
+    r.next(100)
+    let what = r.n
+    var id = 5_000_000
+    if s.len() > 0 {
+      r.next(s.len())
+      id = s.ids()[r.n]
+    }
+    let growing = (step / 1_000) % 2 == 0
+    if what < (growing ? 60 : 30) {
+      let new = s.next_id()
+      assert(not s.has(new))
+      assert(not model.has(new))
+      s.add(step)
+      model[new] = step
+    } else if what < 85 {
+      s.remove(id)
+      if model.remove(id) {
+        old.push(id)
+      }
+    } else if what < 90 {
+      s.put(id, step)
+      if model.has(id) {
+        model[id] = step
+      }
+    } else {
+      s.change(id, fn(n) => n + 1)
+      match model[id] {
+        some(n) -> {
+          model[id] = n + 1
+        }
+        none -> {}
+      }
+    }
+    assert_eq(s.len(), model.len())
+    assert_eq(s.get(id), model[id])
+    if old.len() > 0 {
+      r.next(old.len())
+      assert(not s.has(old[r.n]))
+      assert_eq(s.get(old[r.n]), none)
+    }
+    if step % 200 == 0 {
+      let ids = s.ids()
+      let items = s.items()
+      assert_eq(ids.len(), model.len())
+      for i in 0..ids.len() {
+        assert_eq(model[ids[i]], items[i])
+      }
+    }
+  }
+}
+
+fn test_ids() {
+  var s: Slab[String] = Slab()
+  assert_eq(s.next_id(), 0)
+  s.add("Ana")
+  assert_eq(s.next_id(), 1)
+  s.add("Luc")
+  s.remove(0)
+
+  // The place is used again, under another number.
+  let bob = s.next_id()
+  assert(bob != 0)
+  assert(not s.has(bob))
+  s.add("Bob")
+  assert_eq(s.get(bob), "Bob")
+  assert_eq(s.get(0), none)
+  assert_eq(s.get(-1), none)
+  s.remove(-1)
+  s.put(77, "nobody")
+  s.change(77, fn(name) => name)
+  assert_eq(s.items(), ["Luc", "Bob"])
+
+  s.clear()
+  assert_eq(s.len(), 0)
+  assert_eq(s.get(1), none)
+  assert(s.next_id() > 1)
+}

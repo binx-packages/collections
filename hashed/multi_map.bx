@@ -1,0 +1,108 @@
+/*
+  hashed/multi_map.bx: a map where a key has several values.
+*/
+
+/*
+  Several values for each key: the orders of a customer, who listens to an event. It's
+  the `$groups[$key][] = $value` of PHP.
+
+    var orders: MultiMap[String, Int] = MultiMap()
+    orders.add("Ana", 17)
+    orders.add("Ana", 23)
+    orders.get("Ana")                            // [17, 23]
+
+  Keys come out in the order they were first added, and so do the values of each. A key
+  without values isn't kept.
+*/
+type MultiMap[K: Key, V] {
+  held: Map[K, List[V]] = {}
+  count: Int = 0
+
+  // From a Map of lists. to_map() goes back.
+  fn of(lists: Map[K, List[V]]) -> MultiMap[K, V] {
+    var out: MultiMap[K, V] = MultiMap()
+    for k in lists.keys() {
+      out.put(k, lists[k] ?? [])
+    }
+    out
+  }
+
+  // How many values there are, all keys together.
+  fn len(self) -> Int {
+    self.count
+  }
+
+  fn has(self, key: K) -> Bool {
+    self.held.has(key)
+  }
+
+  // The values of a key: an empty list when it has none.
+  fn get(self, key: K) -> List[V] {
+    self.held[key] ?? []
+  }
+
+  // The first value of a key.
+  fn first(self, key: K) -> V? {
+    self.get(key).first()
+  }
+
+  // One more value for a key.
+  var fn add(self, key: K, value: V) {
+    var list = self.held[key] ?? []
+    list.push(value)
+    self.held[key] = list
+    self.count += 1
+  }
+
+  // These values and no others, for a key.
+  var fn put(self, key: K, values: List[V]) {
+    if values.len() == 0 {
+      self.remove(key)
+      return
+    }
+    self.count += values.len() - self.get(key).len()
+    self.held[key] = values
+  }
+
+  // Removes a key with all its values.
+  var fn remove(self, key: K) {
+    self.count -= self.get(key).len()
+    self.held.remove(key)
+  }
+
+  // Removes the values of a key for which `unwanted` says yes: orders.remove_where("Ana", fn(id) => id == 17).
+  var fn remove_where(self, key: K, unwanted: fn(V) -> Bool) {
+    var left: List[V] = []
+    for v in self.get(key) {
+      if not unwanted(v) {
+        left.push(v)
+      }
+    }
+    self.put(key, left)
+  }
+
+  // Each key once.
+  fn keys(self) -> List[K] {
+    self.held.keys()
+  }
+
+  // Every value, those of the first key first.
+  fn values(self) -> List[V] {
+    var out: List[V] = []
+    for list in self.held.values() {
+      for v in list {
+        out.push(v)
+      }
+    }
+    out
+  }
+
+  fn to_map(self) -> Map[K, List[V]] {
+    self.held
+  }
+
+  var fn clear(self) {
+    self.held = {}
+    self.count = 0
+  }
+}

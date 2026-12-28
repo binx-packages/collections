@@ -1,0 +1,689 @@
+/*
+  sorted/tree.bx: the B+ tree under SortedMap and SortedSet.
+
+  The entries are in leaves, sorted, up to `width` in each. Above them, branches say
+  which leaf to look in:
+
+      branches                [ 40 | 80 ]
+                             /     |     \
+      leaves       [10 20 30]  [40 60]  [80 90]
+
+  A branch also counts the entries under each of its children: that's how the entry
+  number 5000 is found without walking to it.
+
+  Leaf 7 is keys[7] and values[7], two short lists: adding an entry moves a few dozen
+  others, in place. All the branches are in four long lists, where branch 3 has the
+  slots from 3 * stride: a search reads numbers side by side, and nothing else.
+
+  A copy of a tree shares everything with the original. The first change after it
+  copies the lists of leaves and the branches, and each leaf when it changes: never
+  all the entries.
+
+  The tree doesn't know which key goes first: the functions at the end of the file do,
+  way() and place_of(), and the tree is told where to put an entry or to take one out.
+  (A field can't have a type that asks something of its `T`, or this would be a method.)
+*/
+
+import sorted.entry.{Entry}
+import sorted.order.{Sortable}
+
+// The narrowest and the widest that leaves and branches can be, as a power of 2.
+let NARROWEST = 4
+let WIDEST = 8
+
+// Where an entry is.
+type Spot {
+  leaf: Int
+  at: Int
+}
+
+/*
+  A way down the branches, `path`, is one number: which child to take at each level,
+  `bits` bits for each, the lowest level last.
+*/
+type Tree[K, V] {
+  // An entry's place in a branch takes this many bits: 6 of them for 64 children.
+  bits: Int = 6
+  count: Int = 0
+
+  // The leaves, and the ones beside each. The first is always number 0.
+  last: Int = 0
+  keys: List[List[K]] = []
+  values: List[List[V]] = []
+  before: List[Int] = []
+  after: List[Int] = []
+  free_leaves: List[Int] = []
+
+  // The branches: the lowest key each child can hold (the first child has none), its
+  // number, its entries. With no level of branches, the top is a leaf.
+  root: Int = 0
+  levels: Int = 0
+  lows: List[K] = []
+  kids: List[Int] = []
+  counts: List[Int] = []
+  sizes: List[Int] = []
+  free_branches: List[Int] = []
+
+  // ================================================================ finding by number
+
+  // The leaf at the end of a path.
+  fn leaf_on(self, path: Int) -> Int {
+    var id = self.root
+    var shift = self.bits * self.levels
+    while shift > 0 {
+      shift -= self.bits
+      id = self.kids[id * self.stride() + ((path >> shift) & (self.width() - 1))]
+    }
+    id
+  }
+
+  fn width(self) -> Int {
+    1 << self.bits
+  }
+
+  // The slots of a branch: one more than its children, for the moment before it's split.
+  fn stride(self) -> Int {
+    (1 << self.bits) + 1
+  }
+
+  // The way to entry number `rank`.
+  fn way_to(self, rank: Int) -> Int {
+    var id = self.root
+    var left = rank
+    var path = 0
+    for _level in 0..self.levels {
+      let first = id * self.stride()
+      var slot = first
+      while left >= self.counts[slot] {
+        left -= self.counts[slot]
+        slot += 1
+      }
+      path = (path << self.bits) | (slot - first)
+      id = self.kids[slot]
+    }
+    path
+  }
+
+  // How many entries are in the leaves before the one at the end of `path`.
+  fn entries_before(self, path: Int) -> Int {
+    var id = self.root
+    var before = 0
+    var shift = self.bits * self.levels
+    while shift > 0 {
+      shift -= self.bits
+      let first = id * self.stride()
+      let slot = first + ((path >> shift) & (self.width() - 1))
+      for j in first..slot {
+        before += self.counts[j]
+      }
+      id = self.kids[slot]
+    }
+    before
+  }
+
+  // The leaf of entry number `rank`, and its place there.
+  fn spot(self, rank: Int) -> Spot {
+    let path = self.way_to(rank)
+    Spot(self.leaf_on(path), rank - self.entries_before(path))
+  }
+
+  // The keys of entries number `start` to `end`, `end` left out.
+  fn keys_of(self, start: Int, end: Int) -> List[K] {
+    var out: List[K] = []
+    var left = end - start
+    if left <= 0 {
+      return out
+    }
+    let from = self.spot(start)
+    var leaf = from.leaf
+    var at = from.at
+    if at + left <= self.keys[leaf].len() {
+      return self.keys[leaf].slice(at, at + left)
+    }
+    while left > 0 {
+      let here = self.keys[leaf]
+      let stop = here.len() - at < left ? here.len() : at + left
+      for i in at..stop {
+        out.push(here[i])
+      }
+      left -= stop - at
+      leaf = self.after[leaf]
+      at = 0
+    }
+    out
+  }
+
+  // Their values.
+  fn values_of(self, start: Int, end: Int) -> List[V] {
+    var out: List[V] = []
+    var left = end - start
+    if left <= 0 {
+      return out
+    }
+    let from = self.spot(start)
+    var leaf = from.leaf
+    var at = from.at
+    if at + left <= self.values[leaf].len() {
+      return self.values[leaf].slice(at, at + left)
+    }
+    while left > 0 {
+      let here = self.values[leaf]
+      let stop = here.len() - at < left ? here.len() : at + left
+      for i in at..stop {
+        out.push(here[i])
+      }
+      left -= stop - at
+      leaf = self.after[leaf]
+      at = 0
+    }
+    out
+  }
+
+  fn entry(self, rank: Int) -> Entry[K, V]? {
+    if rank < 0 or rank >= self.count {
+      return none
+    }
+    let s = self.spot(rank)
+    Entry(self.keys[s.leaf][s.at], self.values[s.leaf][s.at])
+  }
+
+  fn key(self, rank: Int) -> K? {
+    if rank < 0 or rank >= self.count {
+      return none
+    }
+    let s = self.spot(rank)
+    self.keys[s.leaf][s.at]
+  }
+
+  // The path to the last leaf.
+  fn last_way(self) -> Int {
+    var id = self.root
+    var path = 0
+    for _level in 0..self.levels {
+      let i = self.sizes[id] - 1
+      path = (path << self.bits) | i
+      id = self.kids[id * self.stride() + i]
+    }
+    path
+  }
+
+  // ================================================================ one entry
+
+  // The first leaf, still empty: a tree without entries has none.
+  var fn start(self, width: Int) {
+    if self.keys.len() == 0 {
+      self.bits = bits_for(width)
+      self.keys.push([])
+      self.values.push([])
+      self.before.push(-1)
+      self.after.push(-1)
+    }
+  }
+
+  // Puts a new entry in a leaf, at a place that keeps it sorted.
+  var fn add(self, path: Int, leaf: Int, at: Int, key: K, value: V) {
+    self.keys[leaf].insert(at, key)
+    self.values[leaf].insert(at, value)
+    self.count += 1
+    self.add_to_counts(path, 1)
+    if self.keys[leaf].len() > self.width() {
+      self.split_leaf(path, leaf, at)
+    }
+  }
+
+  // Replaces a value by what `f` makes of it. `f` gets the only copy, so it can change it in place.
+  var fn change(self, leaf: Int, at: Int, f: fn(V) -> V) {
+    self.values[leaf].insert(at, f(self.values[leaf].remove_at(at)))
+  }
+
+  var fn remove(self, path: Int, leaf: Int, at: Int) {
+    let _key = self.keys[leaf].remove_at(at)
+    let _value = self.values[leaf].remove_at(at)
+    self.count -= 1
+    self.add_to_counts(path, -1)
+    if self.levels > 0 and self.keys[leaf].len() < self.width() / 4 {
+      self.mend_leaf(path)
+      self.mend_branches(path)
+    }
+  }
+
+  // Removes entry number `rank`.
+  var fn remove_rank(self, rank: Int) {
+    let path = self.way_to(rank)
+    self.remove(path, self.leaf_on(path), rank - self.entries_before(path))
+  }
+
+  var fn add_to_counts(self, path: Int, n: Int) {
+    var id = self.root
+    var shift = self.bits * self.levels
+    while shift > 0 {
+      shift -= self.bits
+      let slot = id * self.stride() + ((path >> shift) & (self.width() - 1))
+      self.counts[slot] += n
+      id = self.kids[slot]
+    }
+  }
+
+  // ================================================================ splitting
+
+  var fn split_leaf(self, path: Int, id: Int, at: Int) {
+    let total = self.keys[id].len()
+    let after = self.after[id]
+
+    // Keys that arrive in order leave full leaves behind them: only the new one moves.
+    let in_order = after < 0 and at == total - 1
+    let cut = in_order ? total - 1 : total / 2
+    let low = self.keys[id][cut]
+    let right_keys = self.keys[id].slice(cut, total)
+    let right_values = self.values[id].slice(cut, total)
+    self.keys[id].truncate(cut)
+    self.values[id].truncate(cut)
+
+    var kid = self.keys.len()
+    match self.free_leaves.pop() {
+      some(free) -> {
+        kid = free
+        self.keys[kid] = right_keys
+        self.values[kid] = right_values
+        self.before[kid] = id
+        self.after[kid] = after
+      }
+      none -> {
+        self.keys.push(right_keys)
+        self.values.push(right_values)
+        self.before.push(id)
+        self.after.push(after)
+      }
+    }
+    self.after[id] = kid
+    if after >= 0 {
+      self.before[after] = kid
+    } else {
+      self.last = kid
+    }
+    self.add_child(path, in_order, low, kid, total - cut)
+  }
+
+  // Puts a new child to the right of the one on the path, and splits the branches that get too wide.
+  var fn add_child(self, path: Int, in_order: Bool, lowest: K, new_kid: Int, entries: Int) {
+    var low = lowest
+    var kid = new_kid
+    var moved = entries
+    var level = self.levels - 1
+    while level >= 0 {
+      let id = self.branch_at(path, level)
+      let slot = id * self.stride() + self.digit(path, level)
+      self.counts[slot] -= moved
+      self.open_slot(id, slot + 1, low, kid, moved)
+      let total = self.sizes[id]
+      if total <= self.width() {
+        return
+      }
+
+      let cut = in_order ? total - 2 : total / 2
+      let from = id * self.stride() + cut
+      low = self.lows[from]
+      kid = self.next_branch()
+      self.open_branch(kid, low)
+      moved = 0
+      for i in 0..total - cut {
+        moved += self.counts[from + i]
+        self.open_slot(kid, kid * self.stride() + i, self.lows[from + i], self.kids[from + i], self.counts[from + i])
+      }
+      self.sizes[id] = cut
+      level -= 1
+    }
+
+    // The top was split: a new one above the two halves.
+    let top = self.next_branch()
+    self.open_branch(top, low)
+    self.open_slot(top, top * self.stride(), low, self.root, self.count - moved)
+    self.open_slot(top, top * self.stride() + 1, low, kid, moved)
+    self.root = top
+    self.levels += 1
+  }
+
+  // The branch that a path goes through at a level; 0 is the top.
+  fn branch_at(self, path: Int, level: Int) -> Int {
+    var id = self.root
+    for l in 0..level {
+      id = self.kids[id * self.stride() + self.digit(path, l)]
+    }
+    id
+  }
+
+  // Which child a path takes at a level.
+  fn digit(self, path: Int, level: Int) -> Int {
+    (path >> (self.bits * (self.levels - 1 - level))) & (self.width() - 1)
+  }
+
+  // The number that the next new branch gets.
+  fn next_branch(self) -> Int {
+    self.free_branches.last() ?? self.sizes.len()
+  }
+
+  // Makes it, empty. Its slots need some key: `low` does.
+  var fn open_branch(self, id: Int, low: K) {
+    if id < self.sizes.len() {
+      let _taken = self.free_branches.pop()
+      self.sizes[id] = 0
+      return
+    }
+    self.sizes.push(0)
+    for _i in 0..self.stride() {
+      self.lows.push(low)
+      self.kids.push(0)
+      self.counts.push(0)
+    }
+  }
+
+  var fn open_slot(self, id: Int, slot: Int, low: K, kid: Int, entries: Int) {
+    var i = id * self.stride() + self.sizes[id]
+    while i > slot {
+      self.lows[i] = self.lows[i - 1]
+      self.kids[i] = self.kids[i - 1]
+      self.counts[i] = self.counts[i - 1]
+      i -= 1
+    }
+    self.lows[slot] = low
+    self.kids[slot] = kid
+    self.counts[slot] = entries
+    self.sizes[id] += 1
+  }
+
+  var fn close_slot(self, id: Int, slot: Int) {
+    self.sizes[id] -= 1
+    for i in slot..id * self.stride() + self.sizes[id] {
+      self.lows[i] = self.lows[i + 1]
+      self.kids[i] = self.kids[i + 1]
+      self.counts[i] = self.counts[i + 1]
+    }
+  }
+
+  // ================================================================ joining
+
+  // A leaf that got too short joins the one beside it, or takes some of its entries.
+  var fn mend_leaf(self, path: Int) {
+    let id = self.branch_at(path, self.levels - 1)
+    let slot = self.left_of_pair(id, self.digit(path, self.levels - 1))
+    let left = self.kids[slot]
+    let right = self.kids[slot + 1]
+    let more_keys = self.keys[right]
+    let more_values = self.values[right]
+    for k in more_keys {
+      self.keys[left].push(k)
+    }
+    for v in more_values {
+      self.values[left].push(v)
+    }
+
+    let total = self.keys[left].len()
+    if self.fits_in_one(total) {
+      self.keys[right] = []
+      self.values[right] = []
+      self.free_leaves.push(right)
+      self.after[left] = self.after[right]
+      if self.after[left] >= 0 {
+        self.before[self.after[left]] = left
+      } else {
+        self.last = left
+      }
+      self.counts[slot] = total
+      self.close_slot(id, slot + 1)
+      return
+    }
+
+    let cut = total / 2
+    self.keys[right] = self.keys[left].slice(cut, total)
+    self.values[right] = self.values[left].slice(cut, total)
+    self.keys[left].truncate(cut)
+    self.values[left].truncate(cut)
+    self.lows[slot + 1] = self.keys[right][0]
+    self.counts[slot] = cut
+    self.counts[slot + 1] = total - cut
+  }
+
+  // The first slot of two children beside each other, one of them the child number `i`.
+  fn left_of_pair(self, id: Int, i: Int) -> Int {
+    id * self.stride() + (i > 0 ? i - 1 : 0)
+  }
+
+  // Two that join leave some room, so that the next few additions don't split them again.
+  fn fits_in_one(self, total: Int) -> Bool {
+    total <= self.width() - self.width() / 4
+  }
+
+  // The same for the branches above, from the lowest up.
+  var fn mend_branches(self, path: Int) {
+    var level = self.levels - 1
+    while level > 0 and self.sizes[self.branch_at(path, level)] < self.width() / 4 {
+      let id = self.branch_at(path, level - 1)
+      self.mend_pair(id, self.left_of_pair(id, self.digit(path, level - 1)))
+      level -= 1
+    }
+
+    // A top with one child isn't needed any more.
+    if self.sizes[self.root] == 1 {
+      self.free_branches.push(self.root)
+      self.root = self.kids[self.root * self.stride()]
+      self.levels -= 1
+    }
+  }
+
+  // Joins the branches in two slots beside each other, or shares what they have.
+  var fn mend_pair(self, id: Int, slot: Int) {
+    let left = self.kids[slot]
+    let right = self.kids[slot + 1]
+    let from = right * self.stride()
+    let end = left * self.stride()
+
+    // The first child of the right one has no low of its own: its branch's.
+    self.lows[from] = self.lows[slot + 1]
+    let total = self.sizes[left] + self.sizes[right]
+    if self.fits_in_one(total) {
+      for i in 0..self.sizes[right] {
+        self.open_slot(left, end + self.sizes[left], self.lows[from + i], self.kids[from + i], self.counts[from + i])
+      }
+      self.free_branches.push(right)
+      self.counts[slot] += self.counts[slot + 1]
+      self.close_slot(id, slot + 1)
+      return
+    }
+
+    // From the longer to the shorter, one at a time.
+    while self.sizes[left] < total / 2 {
+      self.move_count(slot + 1, slot, self.counts[from])
+      self.open_slot(left, end + self.sizes[left], self.lows[from], self.kids[from], self.counts[from])
+      self.close_slot(right, from)
+    }
+    while self.sizes[left] > total / 2 {
+      let last = end + self.sizes[left] - 1
+      self.move_count(slot, slot + 1, self.counts[last])
+      self.open_slot(right, from, self.lows[last], self.kids[last], self.counts[last])
+      self.sizes[left] -= 1
+    }
+    self.lows[slot + 1] = self.lows[from]
+  }
+
+  var fn move_count(self, from: Int, to: Int, n: Int) {
+    self.counts[from] -= n
+    self.counts[to] += n
+  }
+}
+
+// 64 entries take 6 bits; 65, 7 bits.
+fn bits_for(width: Int) -> Int {
+  var bits = NARROWEST
+  while bits < WIDEST and (1 << bits) < width {
+    bits += 1
+  }
+  bits
+}
+
+// ================================================================ finding by key
+
+// The path to the leaf where `key` is, or would be. The tree has at least one leaf.
+fn way[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K) -> Int {
+  // Keys often arrive in order: a look at the last one saves the search.
+  let end = t.keys[t.last].len()
+  if t.levels > 0 and end > 0 and goes_before(order, t.keys[t.last][end - 1], key) {
+    return t.last_way()
+  }
+  match order {
+    some(f) -> way_with(t, f, key)
+    none -> way_down(t.lows, t.kids, t.sizes, t.root, t.levels, t.bits, key)
+  }
+}
+
+/*
+  The natural order. The lists come apart from the tree because BinX then makes one
+  tight loop of it when the keys are Ints.
+*/
+fn way_down[K: Sortable[K]](
+  lows: List[K],
+  kids: List[Int],
+  sizes: List[Int],
+  root: Int,
+  levels: Int,
+  bits: Int,
+  key: K
+) -> Int {
+  var id = root
+  var path = 0
+  for _level in 0..levels {
+    let first = id * ((1 << bits) + 1)
+    var low = first
+    var n = sizes[id] - 1
+    while n > 0 {
+      let half = (n + 1) / 2
+      low += key.before(lows[low + half]) ? 0 : half
+      n -= half
+    }
+    path = (path << bits) | (low - first)
+    id = kids[low]
+  }
+  path
+}
+
+// An order of the caller's.
+fn way_with[K, V](t: Tree[K, V], order: fn(K, K) -> Bool, key: K) -> Int {
+  var id = t.root
+  var path = 0
+  for _level in 0..t.levels {
+    let first = id * t.stride()
+    var low = first
+    var n = t.sizes[id] - 1
+    while n > 0 {
+      let half = (n + 1) / 2
+      low += order(key, t.lows[low + half]) ? 0 : half
+      n -= half
+    }
+    path = (path << t.bits) | (low - first)
+    id = t.kids[low]
+  }
+  path
+}
+
+// Where the first key of a leaf that doesn't go before `key` is.
+fn place_of[K: Sortable[K]](keys: List[K], order: (fn(K, K) -> Bool)?, key: K) -> Int {
+  match order {
+    some(f) -> place_with(keys, f, key)
+    none -> place_in(keys, key)
+  }
+}
+
+fn place_in[K: Sortable[K]](keys: List[K], key: K) -> Int {
+  var low = 0
+  var n = keys.len()
+  while n > 0 {
+    let half = (n + 1) / 2
+    low += keys[low + half - 1].before(key) ? half : 0
+    n -= half
+  }
+  low
+}
+
+fn place_with[K](keys: List[K], order: fn(K, K) -> Bool, key: K) -> Int {
+  var low = 0
+  var n = keys.len()
+  while n > 0 {
+    let half = (n + 1) / 2
+    low += order(keys[low + half - 1], key) ? half : 0
+    n -= half
+  }
+  low
+}
+
+fn goes_before[K: Sortable[K]](order: (fn(K, K) -> Bool)?, a: K, b: K) -> Bool {
+  match order {
+    some(f) -> f(a, b)
+    none -> a.before(b)
+  }
+}
+
+// Is `key` the one at the place that place_of gave?
+fn holds[K: Sortable[K]](keys: List[K], order: (fn(K, K) -> Bool)?, at: Int, key: K) -> Bool {
+  at < keys.len() and not goes_before(order, key, keys[at])
+}
+
+// ================================================================ reading and changing by key
+
+fn value_of[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K) -> V? {
+  if t.count == 0 {
+    return none
+  }
+  let leaf = t.leaf_on(way(t, order, key))
+  let at = place_of(t.keys[leaf], order, key)
+  if holds(t.keys[leaf], order, at, key) {
+    return t.values[leaf][at]
+  }
+  none
+}
+
+fn has_key[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K) -> Bool {
+  if t.count == 0 {
+    return false
+  }
+  let leaf = t.leaf_on(way(t, order, key))
+  holds(t.keys[leaf], order, place_of(t.keys[leaf], order, key), key)
+}
+
+// How many entries go before `key`. With `through`, `key` itself counts too.
+fn rank_of[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K, through: Bool) -> Int {
+  if t.count == 0 {
+    return 0
+  }
+  let path = way(t, order, key)
+  let leaf = t.leaf_on(path)
+  let at = place_of(t.keys[leaf], order, key)
+  t.entries_before(path) + at + (through and holds(t.keys[leaf], order, at, key) ? 1 : 0)
+}
+
+// `t = with(t, ...)` changes the tree in place: nothing is copied.
+fn with[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, width: Int, key: K, value: V) -> Tree[K, V] {
+  var out = t
+  out.start(width)
+  let path = way(out, order, key)
+  let leaf = out.leaf_on(path)
+  let at = place_of(out.keys[leaf], order, key)
+  if holds(out.keys[leaf], order, at, key) {
+    out.values[leaf][at] = value
+  } else {
+    out.add(path, leaf, at, key, value)
+  }
+  out
+}
+
+fn without[K: Sortable[K], V](t: Tree[K, V], order: (fn(K, K) -> Bool)?, key: K) -> Tree[K, V] {
+  var out = t
+  if out.count == 0 {
+    return out
+  }
+  let path = way(out, order, key)
+  let leaf = out.leaf_on(path)
+  let at = place_of(out.keys[leaf], order, key)
+  if holds(out.keys[leaf], order, at, key) {
+    out.remove(path, leaf, at)
+  }
+  out
+}

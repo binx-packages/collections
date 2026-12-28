@@ -1,0 +1,284 @@
+/*
+  sorted/sorted_set.bx: things kept in order, each one once.
+*/
+
+import sorted.order.{Sortable}
+import sorted.range.{Cursor, Range}
+import sorted.tree.{Tree, goes_before, has_key, rank_of, with, without}
+
+/*
+  Things in order, each one once: the days a shop is closed, the free seats.
+
+    var closed: SortedSet[String] = SortedSet.of(["2026-12-25", "2026-07-01"])
+    closed.ceiling("2026-08-01")                 // 2026-12-25
+
+  `order` and `width` are those of SortedMap.
+*/
+type SortedSet[T: Sortable[T]] {
+  order: (fn(T, T) -> Bool)? = none
+  width: Int = 64
+  tree: Tree[T, Bool] = Tree()
+
+  fn of(items: List[T]) -> SortedSet[T] {
+    var out: SortedSet[T] = SortedSet()
+    out.add_all(items)
+    out
+  }
+
+  // ---------------------------------------------------------------- one item
+
+  fn len(self) -> Int {
+    self.tree.count
+  }
+
+  fn has(self, item: T) -> Bool {
+    has_key(self.tree, self.order, item)
+  }
+
+  // Adds the item. One that's already there changes nothing.
+  var fn add(self, item: T) {
+    self.tree = with(self.tree, self.order, self.width, item, true)
+  }
+
+  var fn add_all(self, items: List[T]) {
+    for i in items {
+      self.add(i)
+    }
+  }
+
+  // Removes the item. One that isn't there changes nothing.
+  var fn remove(self, item: T) {
+    self.tree = without(self.tree, self.order, item)
+  }
+
+  // ---------------------------------------------------------------- the ends
+
+  fn first(self) -> T? {
+    self.tree.key(0)
+  }
+
+  fn last(self) -> T? {
+    self.tree.key(self.tree.count - 1)
+  }
+
+  var fn remove_first(self) {
+    if self.tree.count > 0 {
+      self.tree.remove_rank(0)
+    }
+  }
+
+  var fn remove_last(self) {
+    if self.tree.count > 0 {
+      self.tree.remove_rank(self.tree.count - 1)
+    }
+  }
+
+  // ---------------------------------------------------------------- the nearest
+
+  // The last item that doesn't go after this one.
+  fn floor(self, item: T) -> T? {
+    self.tree.key(rank_of(self.tree, self.order, item, true) - 1)
+  }
+
+  // The first item that doesn't go before this one.
+  fn ceiling(self, item: T) -> T? {
+    self.tree.key(rank_of(self.tree, self.order, item, false))
+  }
+
+  // The last item before this one, which is left out.
+  fn lower(self, item: T) -> T? {
+    self.tree.key(rank_of(self.tree, self.order, item, false) - 1)
+  }
+
+  // The first item after this one, which is left out.
+  fn higher(self, item: T) -> T? {
+    self.tree.key(rank_of(self.tree, self.order, item, true))
+  }
+
+  // ---------------------------------------------------------------- by number
+
+  // The item number `i`, from 0. `none` when there aren't that many.
+  fn at(self, i: Int) -> T? {
+    self.tree.key(i)
+  }
+
+  // Which number an item has: its rank, from 0.
+  fn position(self, item: T) -> Int? {
+    if not self.has(item) {
+      return none
+    }
+    rank_of(self.tree, self.order, item, false)
+  }
+
+  // ---------------------------------------------------------------- many
+
+  fn items(self) -> List[T] {
+    self.tree.keys_of(0, self.tree.count)
+  }
+
+  // All of it, to be narrowed: closed.from("2026-08-01").keys(). The items are the keys.
+  fn range(self) -> Range[T, Bool] {
+    Range(self.tree, self.order, self.width, 0, self.tree.count)
+  }
+
+  // From this item on.
+  fn from(self, item: T) -> Range[T, Bool] {
+    self.range().from(item)
+  }
+
+  // After this item, which is left out.
+  fn after(self, item: T) -> Range[T, Bool] {
+    self.range().after(item)
+  }
+
+  // Up to this item, which is left out.
+  fn before(self, item: T) -> Range[T, Bool] {
+    self.range().before(item)
+  }
+
+  // Up to this item, which is in.
+  fn through(self, item: T) -> Range[T, Bool] {
+    self.range().through(item)
+  }
+
+  // From the last to the first.
+  fn backwards(self) -> Range[T, Bool] {
+    self.range().backwards()
+  }
+
+  fn cursor(self) -> Cursor[T, Bool] {
+    self.range().cursor()
+  }
+
+  // Keeps the items for which `wanted` says yes, and removes the others.
+  var fn keep(self, wanted: fn(T) -> Bool) {
+    var out: Tree[T, Bool] = Tree()
+    var c = self.cursor()
+    while c.here() {
+      if wanted(c.key()) {
+        out = with(out, self.order, self.width, c.key(), true)
+      }
+      c.next()
+    }
+    self.tree = out
+  }
+
+  // Removes the items from one up to another, which is left out.
+  var fn remove_between(self, from: T, to: T) {
+    let start = rank_of(self.tree, self.order, from, false)
+    let end = rank_of(self.tree, self.order, to, false)
+    for _i in start..end {
+      self.tree.remove_rank(start)
+    }
+  }
+
+  var fn clear(self) {
+    self.tree = Tree()
+  }
+
+  // ---------------------------------------------------------------- two sets
+
+  // What is in this one, in the other or in both.
+  fn union(self, other: SortedSet[T]) -> SortedSet[T] {
+    self.joined(other, true, true, true)
+  }
+
+  // What is in both.
+  fn intersect(self, other: SortedSet[T]) -> SortedSet[T] {
+    self.joined(other, false, true, false)
+  }
+
+  // What is in this one and not in the other.
+  fn diff(self, other: SortedSet[T]) -> SortedSet[T] {
+    self.joined(other, true, false, false)
+  }
+
+  // What is in only one of the two.
+  fn symmetric_diff(self, other: SortedSet[T]) -> SortedSet[T] {
+    self.joined(other, true, false, true)
+  }
+
+  // Is everything of the other in this one?
+  fn has_all(self, other: SortedSet[T]) -> Bool {
+    var c = other.cursor()
+    while c.here() {
+      if not self.has(c.key()) {
+        return false
+      }
+      c.next()
+    }
+    true
+  }
+
+  // Is anything of the other in this one?
+  fn has_any(self, other: SortedSet[T]) -> Bool {
+    var c = other.cursor()
+    while c.here() {
+      if self.has(c.key()) {
+        return true
+      }
+      c.next()
+    }
+    false
+  }
+
+  // The same items?
+  fn same_as(self, other: SortedSet[T]) -> Bool {
+    self.len() == other.len() and self.has_all(other)
+  }
+
+  /*
+    Walks both sets at once, in this one's order: what is only here, in both, only
+    there. When the other has an order of its own, it's put in this one's first.
+  */
+  private fn joined(self, other: SortedSet[T], here: Bool, both: Bool, there: Bool) -> SortedSet[T] {
+    var out: SortedSet[T] = SortedSet(self.order, self.width)
+    var a = self.cursor()
+    var b = self.in_my_order(other).cursor()
+    while a.here() and b.here() {
+      if goes_before(self.order, a.key(), b.key()) {
+        if here {
+          out.add(a.key())
+        }
+        a.next()
+      } else if goes_before(self.order, b.key(), a.key()) {
+        if there {
+          out.add(b.key())
+        }
+        b.next()
+      } else {
+        if both {
+          out.add(a.key())
+        }
+        a.next()
+        b.next()
+      }
+    }
+    while here and a.here() {
+      out.add(a.key())
+      a.next()
+    }
+    while there and b.here() {
+      out.add(b.key())
+      b.next()
+    }
+    out
+  }
+
+  // Two natural orders are the same; two functions can't be compared.
+  private fn in_my_order(self, other: SortedSet[T]) -> SortedSet[T] {
+    if natural(self.order) and natural(other.order) {
+      return other
+    }
+    var out: SortedSet[T] = SortedSet(self.order, self.width)
+    out.add_all(other.items())
+    out
+  }
+}
+
+private fn natural[T](order: (fn(T, T) -> Bool)?) -> Bool {
+  match order {
+    some(_f) -> false
+    none -> true
+  }
+}

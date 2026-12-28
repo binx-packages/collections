@@ -1,0 +1,221 @@
+/*
+  queues/deque.bx: a list that is quick at both ends.
+*/
+
+/*
+  A List adds and removes at its end; remove_at(0) moves all the others. A Deque does
+  both ends at once, in the same short time with ten items or a million: a waiting line,
+  the last actions to undo. In PHP: SplQueue, or array_shift(), which is slow on a long
+  array.
+
+    var line: Deque[String] = Deque()
+    line.push("Ana")
+    line.push("Luc")
+    line.first()                                 // Ana
+    line.remove_first()
+
+  The items go around in a list with some free room: after its last place comes the
+  first one again.
+*/
+type Deque[T] {
+  // As long as a power of 2, so that `& (len - 1)` goes around.
+  held: List[T] = []
+  start: Int = 0
+  count: Int = 0
+
+  // Two equal ones can be held differently: this field makes `==` an error.
+  no_equals: (fn())? = none
+
+  fn of(items: List[T]) -> Deque[T] {
+    var out: Deque[T] = Deque()
+    out.push_all(items)
+    out
+  }
+
+  fn len(self) -> Int {
+    self.count
+  }
+
+  // ---------------------------------------------------------------- the ends
+
+  fn first(self) -> T? {
+    self.at(0)
+  }
+
+  fn last(self) -> T? {
+    self.at(self.count - 1)
+  }
+
+  // Adds at the end, as a List does.
+  var fn push(self, item: T) {
+    if self.count == self.held.len() {
+      self.grow(item)
+    }
+    self.held[self.place(self.count)] = item
+    self.count += 1
+  }
+
+  var fn push_all(self, items: List[T]) {
+    for i in items {
+      self.push(i)
+    }
+  }
+
+  // Adds before the first.
+  var fn push_first(self, item: T) {
+    if self.count == self.held.len() {
+      self.grow(item)
+    }
+    self.start = self.place(-1)
+    self.held[self.start] = item
+    self.count += 1
+  }
+
+  // Removes the first item. On an empty one it does nothing.
+  var fn remove_first(self) {
+    if self.count <= 1 {
+      self.clear()
+      return
+    }
+    let gone = self.start
+    self.start = self.place(1)
+    self.count -= 1
+
+    // The free place gets another item, so that the removed one goes at once.
+    self.held[gone] = self.held[self.start]
+  }
+
+  // Removes the last item. On an empty one it does nothing.
+  var fn remove_last(self) {
+    if self.count <= 1 {
+      self.clear()
+      return
+    }
+    self.count -= 1
+    self.held[self.place(self.count)] = self.held[self.start]
+  }
+
+  // ---------------------------------------------------------------- by number
+
+  // The item number `i`, from 0. `none` when there aren't that many.
+  fn at(self, i: Int) -> T? {
+    if i < 0 or i >= self.count {
+      return none
+    }
+    self.held[self.place(i)]
+  }
+
+  // Replaces the item number `i`. One that isn't there stops the program, as in a List.
+  var fn set(self, i: Int, item: T) {
+    self.check(i, self.count)
+    self.held[self.place(i)] = item
+  }
+
+  // Puts an item at number `i`, and moves the shorter side along; `i` can be the length.
+  var fn insert(self, i: Int, item: T) {
+    self.check(i, self.count + 1)
+    if i * 2 < self.count {
+      self.push_first(item)
+      for j in 0..i {
+        self.held[self.place(j)] = self.held[self.place(j + 1)]
+      }
+    } else {
+      self.push(item)
+      var j = self.count - 1
+      while j > i {
+        self.held[self.place(j)] = self.held[self.place(j - 1)]
+        j -= 1
+      }
+    }
+    self.held[self.place(i)] = item
+  }
+
+  // Removes the item number `i`, and moves the shorter side along.
+  var fn remove_at(self, i: Int) {
+    self.check(i, self.count)
+    if i * 2 < self.count {
+      var j = i
+      while j > 0 {
+        self.held[self.place(j)] = self.held[self.place(j - 1)]
+        j -= 1
+      }
+      self.remove_first()
+    } else {
+      for j in i..self.count - 1 {
+        self.held[self.place(j)] = self.held[self.place(j + 1)]
+      }
+      self.remove_last()
+    }
+  }
+
+  /*
+    Moves the first `n` items to the end: whose turn is it? A negative `n` moves the last
+    ones to the start.
+  */
+  var fn rotate(self, n: Int) {
+    if self.count == 0 {
+      return
+    }
+    let turn = ((n % self.count) + self.count) % self.count
+    if turn * 2 <= self.count {
+      for _i in 0..turn {
+        let item = self.held[self.start]
+        self.remove_first()
+        self.push(item)
+      }
+    } else {
+      for _i in 0..self.count - turn {
+        let item = self.held[self.place(self.count - 1)]
+        self.remove_last()
+        self.push_first(item)
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- many
+
+  // The items from number `a` up to `b`, which is left out.
+  fn slice(self, a: Int, b: Int) -> List[T] {
+    if a < 0 or b < a or b > self.count {
+      panic("slice({a}, {b}) of a Deque with {self.count} items")
+    }
+    var out: List[T] = []
+    for i in a..b {
+      out.push(self.held[self.place(i)])
+    }
+    out
+  }
+
+  fn to_list(self) -> List[T] {
+    self.slice(0, self.count)
+  }
+
+  var fn clear(self) {
+    self.held = []
+    self.start = 0
+    self.count = 0
+  }
+
+  // ---------------------------------------------------------------- inner steps
+
+  private fn place(self, i: Int) -> Int {
+    (self.start + i) & (self.held.len() - 1)
+  }
+
+  private fn check(self, i: Int, end: Int) {
+    if i < 0 or i >= end {
+      panic("the Deque has no place {i}: it has {self.count} items")
+    }
+  }
+
+  // Twice the room. The free places need something in them: `item` does.
+  private var fn grow(self, item: T) {
+    var out = self.to_list()
+    let room = out.len() == 0 ? 4 : out.len() * 2
+    while out.len() < room {
+      out.push(item)
+    }
+    self.held = out
+    self.start = 0
+  }
+}

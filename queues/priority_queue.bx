@@ -1,0 +1,223 @@
+/*
+  queues/priority_queue.bx: things that wait for their turn, by priority, and may change it.
+*/
+
+import sorted.entry.{Entry}
+import sorted.order.{Sortable}
+
+/*
+  Who's next? Each thing has a name, a text or a number, and a priority; the lowest one
+  is first, and among equals the one that came first. The priority of something that is
+  already waiting can change, which PHP's SplPriorityQueue can't do.
+
+    var jobs: PriorityQueue[String, Int] = PriorityQueue()
+    jobs.put("send receipts", 5)
+    jobs.put("refund Ana", 1)
+    jobs.first()                                 // refund Ana
+    jobs.put("send receipts", 0)                 // now it's first
+
+  `order` says which of two priorities goes first: PriorityQueue(order: fn(a: Int, b: Int)
+  => a > b) has the highest first.
+*/
+type PriorityQueue[K: Key, P: Sortable[P]] {
+  order: (fn(P, P) -> Bool)? = none
+
+  // Everything that waits has a slot, the same number in these lists.
+  slots: Map[K, Int] = {}
+  keys_at: List[K] = []
+  priorities: List[P] = []
+
+  // When it came: 0, 1, 2...
+  arrivals: List[Int] = []
+  next_arrival: Int = 0
+
+  // The heap has slots in it, and `places` says where in the heap each slot is.
+  heap: List[Int] = []
+  places: List[Int] = []
+
+  fn len(self) -> Int {
+    self.heap.len()
+  }
+
+  fn has(self, key: K) -> Bool {
+    self.slots.has(key)
+  }
+
+  // The priority of something that waits.
+  fn priority(self, key: K) -> P? {
+    match self.slots[key] {
+      some(slot) -> self.priorities[slot]
+      none -> none
+    }
+  }
+
+  // ---------------------------------------------------------------- the first
+
+  // What goes before all the others.
+  fn first(self) -> K? {
+    match self.heap.first() {
+      some(slot) -> self.keys_at[slot]
+      none -> none
+    }
+  }
+
+  // The same with its priority, which is the entry's value.
+  fn first_entry(self) -> Entry[K, P]? {
+    match self.heap.first() {
+      some(slot) -> Entry(self.keys_at[slot], self.priorities[slot])
+      none -> none
+    }
+  }
+
+  // Removes the first. When nothing waits it does nothing.
+  var fn remove_first(self) {
+    if self.heap.len() > 0 {
+      self.remove(self.keys_at[self.heap[0]])
+    }
+  }
+
+  // ---------------------------------------------------------------- changing
+
+  // Adds something, or gives it another priority. It keeps its turn among equals.
+  var fn put(self, key: K, priority: P) {
+    match self.slots[key] {
+      some(slot) -> {
+        self.priorities[slot] = priority
+        self.settle(self.places[slot])
+      }
+      none -> {
+        let slot = self.keys_at.len()
+        self.slots[key] = slot
+        self.keys_at.push(key)
+        self.priorities.push(priority)
+        self.arrivals.push(self.next_arrival)
+        self.next_arrival += 1
+        self.heap.push(slot)
+        self.places.push(slot)
+        self.settle(slot)
+      }
+    }
+  }
+
+  // Adds something, or changes its priority only when that brings it forward: the shortest way so far.
+  var fn put_if_sooner(self, key: K, priority: P) {
+    match self.slots[key] {
+      some(slot) -> if self.sooner(priority, self.priorities[slot]) {
+        self.put(key, priority)
+      }
+      none -> self.put(key, priority)
+    }
+  }
+
+  // Removes something, wherever it is in the line. When it isn't there nothing changes.
+  var fn remove(self, key: K) {
+    let slot = self.slots[key] ?? -1
+    if slot < 0 {
+      return
+    }
+    self.slots.remove(key)
+
+    // The last of the heap takes its place there.
+    let place = self.places[slot]
+    let last = self.heap.len() - 1
+    self.set_place(self.heap[last], place)
+    self.heap.truncate(last)
+    if place < last {
+      self.settle(place)
+    }
+
+    // The last slot takes its slot.
+    if slot < last {
+      self.keys_at[slot] = self.keys_at[last]
+      self.priorities[slot] = self.priorities[last]
+      self.arrivals[slot] = self.arrivals[last]
+      self.slots[self.keys_at[slot]] = slot
+      self.set_place(slot, self.places[last])
+    }
+    self.keys_at.truncate(last)
+    self.priorities.truncate(last)
+    self.arrivals.truncate(last)
+    self.places.truncate(last)
+  }
+
+  var fn clear(self) {
+    self.slots = {}
+    self.keys_at = []
+    self.priorities = []
+    self.arrivals = []
+    self.heap = []
+    self.places = []
+  }
+
+  // ---------------------------------------------------------------- many
+
+  // Everything that waits, in the order it will come out. The queue stays as it is.
+  fn keys(self) -> List[K] {
+    var out: List[K] = []
+    for slot in self.in_order() {
+      out.push(self.keys_at[slot])
+    }
+    out
+  }
+
+  // The same with the priorities.
+  fn entries(self) -> List[Entry[K, P]] {
+    var out: List[Entry[K, P]] = []
+    for slot in self.in_order() {
+      out.push(Entry(self.keys_at[slot], self.priorities[slot]))
+    }
+    out
+  }
+
+  private fn in_order(self) -> List[Int] {
+    var out = self.heap
+    out.sort_with(fn(a, b) => self.goes_first(a, b))
+    out
+  }
+
+  // ---------------------------------------------------------------- the heap
+
+  private fn sooner(self, a: P, b: P) -> Bool {
+    match self.order {
+      some(f) -> f(a, b)
+      none -> a.before(b)
+    }
+  }
+
+  // Does slot `a` go before slot `b`?
+  private fn goes_first(self, a: Int, b: Int) -> Bool {
+    if self.sooner(self.priorities[a], self.priorities[b]) {
+      return true
+    }
+    self.arrivals[a] < self.arrivals[b] and not self.sooner(self.priorities[b], self.priorities[a])
+  }
+
+  private var fn set_place(self, slot: Int, place: Int) {
+    self.heap[place] = slot
+    self.places[slot] = place
+  }
+
+  // Moves the slot at a place of the heap up or down, to where it belongs.
+  private var fn settle(self, from: Int) {
+    let slot = self.heap[from]
+    var at = from
+    while at > 0 and self.goes_first(slot, self.heap[(at - 1) / 2]) {
+      self.set_place(self.heap[(at - 1) / 2], at)
+      at = (at - 1) / 2
+    }
+    let n = self.heap.len()
+    var going = at == from
+    while going and 2 * at + 1 < n {
+      var kid = 2 * at + 1
+      if kid + 1 < n and self.goes_first(self.heap[kid + 1], self.heap[kid]) {
+        kid += 1
+      }
+      going = self.goes_first(self.heap[kid], slot)
+      if going {
+        self.set_place(self.heap[kid], at)
+        at = kid
+      }
+    }
+    self.set_place(slot, at)
+  }
+}

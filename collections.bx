@@ -1,0 +1,73 @@
+/*
+  collections: the data structures that BinX doesn't have built in, for BinX.
+
+    import collections.{SortedMap}
+
+    var prices: SortedMap[String, Int] = SortedMap()
+    prices.put("latte", 525)
+    prices.put("croissant", 350)
+    prices.keys()                                 // croissant, latte
+    prices.from("d").first()                      // latte, 525
+
+  Which one?
+
+    SortedMap, SortedSet     always in order: ranges, the nearest, the first ten
+    Set                      each thing once
+    IndexedMap               a Map whose entries also have a number, and ends
+    MultiMap                 several values for a key
+    TwoWayMap                found from either side
+    Deque                    a list that is quick at both ends
+    RingBuffer               the last so many things
+    Heap                     the smallest first
+    PriorityQueue            who's next, with priorities that change
+    BitSet                   many small numbers, one bit each
+    RadixTree                texts by how they start
+    Slab                     a number for each thing you leave
+
+  They're values, as a List is: a copy is a copy, and costs nothing until one of the
+  two changes. The methods that change one stand on a line of their own, on a `var`,
+  and give nothing back: ask first(), then remove_first().
+
+  This file is the door: every public name. The work is done in the folders beside it.
+*/
+
+export bits.bit_set.{BitSet}
+export hashed.indexed_map.{IndexedMap}
+export hashed.multi_map.{MultiMap}
+export hashed.set.{Set}
+export hashed.two_way_map.{TwoWayMap}
+export queues.deque.{Deque}
+export queues.heap.{Heap}
+export queues.priority_queue.{PriorityQueue}
+export queues.ring_buffer.{RingBuffer}
+export slots.slab.{Slab}
+export sorted.entry.{Entry}
+export sorted.order.{Sortable}
+export sorted.range.{Cursor, Range}
+export sorted.sorted_map.{SortedMap}
+export sorted.sorted_set.{SortedSet}
+export text.radix_tree.{RadixTree}
+
+// A Map, sorted by its keys: collections.sorted(json.decode(text)?).
+fn sorted[K: Key, V](map: Map[K, V]) -> SortedMap[K, V] {
+  var out: SortedMap[K, V] = SortedMap()
+  let values = map.values()
+  var i = 0
+  for k in map.keys() {
+    out.put(k, values[i])
+    i += 1
+  }
+  out
+}
+
+// A plain Map with the entries of a sorted one, in the same order: for JSON, among others.
+fn to_map[K: Key, V](sorted: SortedMap[K, V]) -> Map[K, V] {
+  var out: Map[K, V] = {}
+  let values = sorted.values()
+  var i = 0
+  for k in sorted.keys() {
+    out[k] = values[i]
+    i += 1
+  }
+  out
+}

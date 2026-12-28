@@ -1,0 +1,310 @@
+/*
+  queues_test.bx: Deque, RingBuffer, Heap and PriorityQueue, against a List.
+*/
+
+import collections.{Deque, Entry, Heap, PriorityQueue, RingBuffer, Sortable}
+import tests.tools.{Random, stopped}
+
+// ================================================================ Deque
+
+fn random_changes(seed: Int, steps: Int) {
+  var d: Deque[Int] = Deque()
+  var model: List[Int] = []
+  var r = Random(seed)
+  for step in 0..steps {
+    let growing = (step * 6 / steps) % 2 == 0
+    r.next(100)
+    let what = r.n
+    r.next(model.len() + 1)
+    let at = r.n
+    if what < (growing ? 35 : 15) {
+      d.push(step)
+      model.push(step)
+    } else if what < (growing ? 60 : 30) {
+      d.push_first(step)
+      model.insert(0, step)
+    } else if what < 65 {
+      d.remove_first()
+      if model.len() > 0 {
+        let _gone = model.remove_at(0)
+      }
+    } else if what < 80 {
+      d.remove_last()
+      let _gone = model.pop()
+    } else if what < 85 {
+      d.insert(at, step)
+      model.insert(at, step)
+    } else if what < 90 and at < model.len() {
+      d.remove_at(at)
+      let _gone = model.remove_at(at)
+    } else if what < 95 and at < model.len() {
+      d.set(at, step)
+      model[at] = step
+    } else {
+      d.rotate(at - 3)
+      if model.len() > 0 {
+        let turn = (((at - 3) % model.len()) + model.len()) % model.len()
+        var turned = model.slice(turn, model.len())
+        for i in 0..turn {
+          turned.push(model[i])
+        }
+        model = turned
+      }
+    }
+    assert_eq(d.len(), model.len())
+    assert_eq(d.first(), model.first())
+    assert_eq(d.last(), model.last())
+    if at < model.len() {
+      assert_eq(d.at(at), model[at])
+      assert_eq(d.slice(at, model.len()), model.slice(at, model.len()))
+    }
+    if step % 100 == 0 {
+      assert_eq(d.to_list(), model)
+    }
+  }
+}
+
+fn test_a_deque_against_a_list() {
+  random_changes(1, 10_000)
+  random_changes(2, 10_000)
+}
+
+fn test_the_edges_of_a_deque() {
+  var d = Deque.of(["Ana", "Luc"])
+  assert_eq(d.at(2), none)
+  assert_eq(d.at(-1), none)
+  assert_eq(d.slice(1, 1), [])
+  d.clear()
+  assert_eq(d.first(), none)
+  d.remove_first()
+  d.remove_last()
+  d.rotate(3)
+  assert_eq(d.to_list(), [])
+}
+
+fn test_places_that_are_not_there() {
+  assert_eq(stopped(fn() {}), "it went on")
+  assert(stopped(fn() {
+    var d = Deque.of([1])
+    d.set(1, 5)
+  }).contains("the Deque has no place 1: it has 1 items"))
+  assert(stopped(fn() {
+    let _part = Deque.of([1]).slice(0, 2)
+  }).contains("slice(0, 2) of a Deque with 1 items"))
+  assert(stopped(fn() {
+    let _none: RingBuffer[Int] = RingBuffer.of_size(0)
+  }).contains("a RingBuffer keeps at least 1 item, not 0"))
+}
+
+// ================================================================ RingBuffer
+
+fn test_a_ring_buffer() {
+  var log: RingBuffer[Int] = RingBuffer.of_size(3)
+  assert_eq(log.latest(5), [])
+  for i in 0..10 {
+    assert_eq(log.is_full(), i >= 3)
+    log.push(i)
+    assert_eq(log.last(), i)
+    assert_eq(log.first(), i < 3 ? 0 : i - 2)
+  }
+  assert_eq(log.to_list(), [7, 8, 9])
+  assert_eq(log.latest(2), [8, 9])
+  assert_eq(log.latest(9), [7, 8, 9])
+  assert_eq(log.latest(-1), [])
+  assert_eq(log.at(1), 8)
+  log.remove_first()
+  assert_eq(log.len(), 2)
+  log.push(10)
+  assert_eq(log.to_list(), [8, 9, 10])
+  log.clear()
+  assert_eq(log.len(), 0)
+}
+
+// ================================================================ Heap
+
+type Offer implements Sortable[Offer] {
+  shop: String
+  cents: Int
+
+  fn before(self, other: Offer) -> Bool {
+    self.cents < other.cents
+  }
+}
+
+fn random_heap(h0: Heap[Int], descending: Bool, seed: Int) {
+  var h = h0
+  var model: List[Int] = []
+  var r = Random(seed)
+  for step in 0..5_000 {
+    r.next(100)
+    let what = r.n
+    r.next(1_000)
+    if what < 50 {
+      h.push(r.n)
+      model.push(r.n)
+    } else if what < 90 {
+      h.remove_first()
+      if model.len() > 0 {
+        let _gone = model.remove_at(0)
+      }
+    } else if what < 95 {
+      h.replace_first(r.n)
+      if model.len() > 0 {
+        model[0] = r.n
+      } else {
+        model.push(r.n)
+      }
+    } else {
+      h.push_all([r.n, step % 7])
+      model.push(r.n)
+      model.push(step % 7)
+    }
+    model.sort_with(fn(a, b) => descending ? a > b : a < b)
+    assert_eq(h.first(), model.first())
+    assert_eq(h.len(), model.len())
+    if step % 100 == 0 {
+      assert_eq(h.sorted(), model)
+    }
+  }
+}
+
+fn test_a_heap_against_a_sorted_list() {
+  random_heap(Heap(), false, 1)
+  random_heap(Heap(order: fn(a: Int, b: Int) => a > b), true, 2)
+}
+
+fn test_a_heap_of_ones_own_type() {
+  var offers = Heap.of([Offer("Laval", 525), Offer("Quebec", 475), Offer("Montreal", 500)])
+  assert_eq(offers.first(), Offer("Quebec", 475))
+  offers.remove_first()
+  assert_eq(offers.first(), Offer("Montreal", 500))
+  assert_eq(offers.to_list().len(), 2)
+  offers.clear()
+  assert_eq(offers.first(), none)
+  offers.replace_first(Offer("Levis", 450))
+  assert_eq(offers.first(), Offer("Levis", 450))
+  offers.remove_first()
+  offers.remove_first()
+}
+
+fn test_many_at_once() {
+  var items: List[Int] = []
+  var r = Random(9)
+  for _i in 0..1_000 {
+    r.next(500)
+    items.push(r.n)
+  }
+  var h = Heap.of(items)
+  h.push_all(items.slice(0, 10))      // a few, one by one
+  items.sort()
+  assert_eq(h.len(), 1_010)
+  assert_eq(h.first(), items.first())
+  var last = -1
+  while h.len() > 0 {
+    let first = h.first() ?? -1
+    assert(first >= last)
+    last = first
+    h.remove_first()
+  }
+}
+
+// ================================================================ PriorityQueue
+
+type Waiting {
+  key: Int
+  priority: Int
+  arrival: Int
+}
+
+fn random_queue(q0: PriorityQueue[Int, Int], descending: Bool, seed: Int) {
+  var q = q0
+  var model: List[Waiting] = []
+  var arrival = 0
+  var r = Random(seed)
+  for step in 0..5_000 {
+    r.next(200)
+    let key = r.n
+    r.next(100)
+    let what = r.n
+    r.next(20)
+    let priority = r.n
+    var at = -1
+    for i in 0..model.len() {
+      if model[i].key == key {
+        at = i
+      }
+    }
+    assert_eq(q.has(key), at >= 0)
+    assert_eq(q.priority(key) ?? -1, at < 0 ? -1 : model[at].priority)
+
+    if what < 50 {
+      q.put(key, priority)
+      if at < 0 {
+        model.push(Waiting(key, priority, arrival))
+        arrival += 1
+      } else {
+        model[at] = Waiting(key, priority, model[at].arrival)
+      }
+    } else if what < 70 {
+      q.remove(key)
+      if at >= 0 {
+        let _gone = model.remove_at(at)
+      }
+    } else if what < 85 {
+      q.remove_first()
+      if model.len() > 0 {
+        let _gone = model.remove_at(0)
+      }
+    } else {
+      q.put_if_sooner(key, priority)
+      if at < 0 {
+        model.push(Waiting(key, priority, arrival))
+        arrival += 1
+      } else if (descending and priority > model[at].priority) or (not descending and priority < model[at].priority) {
+        model[at] = Waiting(key, priority, model[at].arrival)
+      }
+    }
+    model.sort_with(fn(a, b) {
+      if a.priority != b.priority {
+        return descending ? a.priority > b.priority : a.priority < b.priority
+      }
+      a.arrival < b.arrival
+    })
+    assert_eq(q.len(), model.len())
+    assert_eq(q.first() ?? -1, model.len() == 0 ? -1 : model[0].key)
+    if step % 100 == 0 {
+      var keys: List[Int] = []
+      var entries: List[Entry[Int, Int]] = []
+      for w in model {
+        keys.push(w.key)
+        entries.push(Entry(w.key, w.priority))
+      }
+      assert_eq(q.keys(), keys)
+      assert_eq(q.entries(), entries)
+      assert_eq(q.first_entry(), entries.first())
+    }
+  }
+}
+
+fn test_a_priority_queue_against_a_sorted_list() {
+  random_queue(PriorityQueue(), false, 1)
+  random_queue(PriorityQueue(order: fn(a: Int, b: Int) => a > b), true, 2)
+}
+
+fn test_who_came_first_goes_first() {
+  var jobs: PriorityQueue[String, Int] = PriorityQueue()
+  for i in 0..100 {
+    jobs.put("job {i}", i % 2)
+  }
+  jobs.put("job 98", 1)
+  jobs.put("job 98", 0)
+  for i in 0..50 {
+    assert_eq(jobs.first(), "job {i * 2}")
+    jobs.remove_first()
+  }
+  assert_eq(jobs.first(), "job 1")
+  jobs.clear()
+  assert_eq(jobs.first(), none)
+  assert_eq(jobs.first_entry(), none)
+  jobs.remove_first()
+}

@@ -1,0 +1,357 @@
+/*
+  bits/bit_set.bx: many small numbers, one bit for each.
+*/
+
+import bits.words.{FULL, count_ones, first_ones, highest, lowest}
+
+/*
+  A set of whole numbers from 0 up, in one bit each: which seats are taken, which days
+  have a sale, what a user may do. A million numbers take 125 KB, where a Set takes 40
+  MB, and two sets are compared 64 numbers at a time.
+
+    var taken: BitSet = BitSet.of([3, 4, 9])
+    taken.add(5)
+    taken.next_free(3)                           // 6
+
+  The room it takes depends on the largest number, not on how many there are. `limit`
+  is the first number it refuses, so that a number from outside can't fill the memory:
+  adding one stops the program. Ask fits() first.
+*/
+type BitSet {
+  limit: Int = 4_294_967_296
+  words: List[Int] = []
+  count: Int = 0
+
+  // Two equal ones can have more or fewer empty words at the end: this field makes `==` an error.
+  no_equals: (fn())? = none
+
+  fn of(numbers: List[Int]) -> BitSet {
+    var out = BitSet()
+    for n in numbers {
+      out.add(n)
+    }
+    out
+  }
+
+  // The numbers from `a` up to `b`, which is left out.
+  fn between(a: Int, b: Int) -> BitSet {
+    var out = BitSet()
+    out.add_range(a, b)
+    out
+  }
+
+  // From to_bytes(): bit 0 of the first byte is the number 0.
+  fn from_bytes(data: Bytes) -> BitSet {
+    var out = BitSet(limit: data.len() * 8 > 4_294_967_296 ? data.len() * 8 : 4_294_967_296)
+    var word = 0
+    for i in 0..data.len() {
+      word = word | (data.byte(i) << ((i & 7) * 8))
+      if i & 7 == 7 or i == data.len() - 1 {
+        out.words.push(word)
+        out.count += count_ones(word)
+        word = 0
+      }
+    }
+    out
+  }
+
+  // ---------------------------------------------------------------- one number
+
+  // How many numbers are in.
+  fn len(self) -> Int {
+    self.count
+  }
+
+  // Can this number be in the set?
+  fn fits(self, n: Int) -> Bool {
+    n >= 0 and n < self.limit
+  }
+
+  fn has(self, n: Int) -> Bool {
+    if n < 0 or n >> 6 >= self.words.len() {
+      return false
+    }
+    (self.words[n >> 6] >> (n & 63)) & 1 == 1
+  }
+
+  // Adds a number. One that's already there changes nothing.
+  var fn add(self, n: Int) {
+    self.make_room(n)
+    let word = self.words[n >> 6]
+    let more = word | (1 << (n & 63))
+    if more != word {
+      self.words[n >> 6] = more
+      self.count += 1
+    }
+  }
+
+  // Removes a number. One that isn't there changes nothing.
+  var fn remove(self, n: Int) {
+    if self.has(n) {
+      self.words[n >> 6] = self.words[n >> 6] ^ (1 << (n & 63))
+      self.count -= 1
+    }
+  }
+
+  // Adds the number if it isn't there, and removes it if it is.
+  var fn flip(self, n: Int) {
+    if self.has(n) {
+      self.remove(n)
+    } else {
+      self.add(n)
+    }
+  }
+
+  // ---------------------------------------------------------------- many numbers
+
+  // Adds the numbers from `a` up to `b`, which is left out.
+  var fn add_range(self, a: Int, b: Int) {
+    if a >= b {
+      return
+    }
+    self.make_room(a)
+    self.make_room(b - 1)
+    for i in a >> 6..((b - 1) >> 6) + 1 {
+      let mask = part_of_word(i, a, b)
+      self.count += count_ones(mask & ~self.words[i])
+      self.words[i] = self.words[i] | mask
+    }
+  }
+
+  // Removes the numbers from `a` up to `b`, which is left out.
+  var fn remove_range(self, a: Int, b: Int) {
+    let from = a < 0 ? 0 : a
+    let to = b > self.words.len() * 64 ? self.words.len() * 64 : b
+    if from >= to {
+      return
+    }
+    for i in from >> 6..((to - 1) >> 6) + 1 {
+      let mask = part_of_word(i, from, to)
+      self.count -= count_ones(mask & self.words[i])
+      self.words[i] = self.words[i] & ~mask
+    }
+  }
+
+  // How many numbers from `a` up to `b`, which is left out, are in.
+  fn count_between(self, a: Int, b: Int) -> Int {
+    let from = a < 0 ? 0 : a
+    let to = b > self.words.len() * 64 ? self.words.len() * 64 : b
+    if from >= to {
+      return 0
+    }
+    var n = 0
+    for i in from >> 6..((to - 1) >> 6) + 1 {
+      n += count_ones(self.words[i] & part_of_word(i, from, to))
+    }
+    n
+  }
+
+  // All the numbers, the smallest first.
+  fn items(self) -> List[Int] {
+    var out: List[Int] = []
+    for i in 0..self.words.len() {
+      var word = self.words[i]
+      while word != 0 {
+        out.push(i * 64 + lowest(word))
+        word = word & (word -% 1)
+      }
+    }
+    out
+  }
+
+  // The set in bytes, to keep or to send. from_bytes() goes back.
+  fn to_bytes(self) -> Bytes {
+    var out: List[Byte] = []
+    var end = 0
+    for word in self.words {
+      for i in 0..8 {
+        let byte = (word >> (i * 8)) & 255
+        out.push(byte)
+        if byte != 0 {
+          end = out.len()
+        }
+      }
+    }
+    out.truncate(end)
+    out.to_bytes()
+  }
+
+  var fn clear(self) {
+    self.words = []
+    self.count = 0
+  }
+
+  // ---------------------------------------------------------------- the nearest
+
+  // The smallest number.
+  fn first(self) -> Int? {
+    self.next(0)
+  }
+
+  // The largest number.
+  fn last(self) -> Int? {
+    self.previous(self.words.len() * 64)
+  }
+
+  /*
+    The first number from `n` on that is in. It's how to walk a set without a list:
+
+      var n = taken.next(0) ?? -1
+      while n >= 0 {
+        n = taken.next(n + 1) ?? -1
+      }
+  */
+  fn next(self, n: Int) -> Int? {
+    let from = n < 0 ? 0 : n
+    if from >> 6 >= self.words.len() {
+      return none
+    }
+    var i = from >> 6
+    var word = self.words[i] & ~first_ones(from & 63)
+    while word == 0 {
+      i += 1
+      if i == self.words.len() {
+        return none
+      }
+      word = self.words[i]
+    }
+    i * 64 + lowest(word)
+  }
+
+  // The last number up to `n` that is in, `n` included.
+  fn previous(self, n: Int) -> Int? {
+    if n < 0 or self.words.len() == 0 {
+      return none
+    }
+    var i = n >> 6
+    var word = 0
+    if i >= self.words.len() {
+      i = self.words.len() - 1
+      word = self.words[i]
+    } else {
+      word = self.words[i] & first_ones((n & 63) + 1)
+    }
+    while word == 0 {
+      if i == 0 {
+        return none
+      }
+      i -= 1
+      word = self.words[i]
+    }
+    i * 64 + highest(word)
+  }
+
+  // The first number from `n` on that isn't in: the first free seat.
+  fn next_free(self, n: Int) -> Int {
+    let from = n < 0 ? 0 : n
+    if from >> 6 >= self.words.len() {
+      return from
+    }
+    var i = from >> 6
+    var word = ~self.words[i] & ~first_ones(from & 63)
+    while word == 0 {
+      i += 1
+      if i == self.words.len() {
+        return i * 64
+      }
+      word = ~self.words[i]
+    }
+    i * 64 + lowest(word)
+  }
+
+  // ---------------------------------------------------------------- two sets
+
+  // What is in this one, in the other or in both.
+  fn union(self, other: BitSet) -> BitSet {
+    var words = self.words.len() < other.words.len() ? other.words : self.words
+    let shorter = self.words.len() < other.words.len() ? self.words : other.words
+    for i in 0..shorter.len() {
+      words[i] = words[i] | shorter[i]
+    }
+    self.with_words(words, other)
+  }
+
+  // What is in both.
+  fn intersect(self, other: BitSet) -> BitSet {
+    var words = self.words
+    words.truncate(other.words.len())
+    let others = other.words
+    for i in 0..words.len() {
+      words[i] = words[i] & others[i]
+    }
+    self.with_words(words, other)
+  }
+
+  // What is in this one and not in the other.
+  fn diff(self, other: BitSet) -> BitSet {
+    var words = self.words
+    let others = other.words
+    let n = words.len() < others.len() ? words.len() : others.len()
+    for i in 0..n {
+      words[i] = words[i] & ~others[i]
+    }
+    self.with_words(words, other)
+  }
+
+  // What is in only one of the two.
+  fn symmetric_diff(self, other: BitSet) -> BitSet {
+    var words = self.words.len() < other.words.len() ? other.words : self.words
+    let shorter = self.words.len() < other.words.len() ? self.words : other.words
+    for i in 0..shorter.len() {
+      words[i] = words[i] ^ shorter[i]
+    }
+    self.with_words(words, other)
+  }
+
+  // Is everything of the other in this one?
+  fn has_all(self, other: BitSet) -> Bool {
+    for i in 0..other.words.len() {
+      let mine = i < self.words.len() ? self.words[i] : 0
+      if other.words[i] & ~mine != 0 {
+        return false
+      }
+    }
+    true
+  }
+
+  // Is anything of the other in this one?
+  fn has_any(self, other: BitSet) -> Bool {
+    for i in 0..self.words.len() {
+      if i < other.words.len() and self.words[i] & other.words[i] != 0 {
+        return true
+      }
+    }
+    false
+  }
+
+  // The same numbers?
+  fn same_as(self, other: BitSet) -> Bool {
+    self.count == other.count and self.has_all(other)
+  }
+
+  // ---------------------------------------------------------------- inner steps
+
+  private fn with_words(self, words: List[Int], other: BitSet) -> BitSet {
+    var n = 0
+    for w in words {
+      n += count_ones(w)
+    }
+    BitSet(limit: self.limit > other.limit ? self.limit : other.limit, words: words, count: n)
+  }
+
+  private var fn make_room(self, n: Int) {
+    if not self.fits(n) {
+      panic("{n} can't be in this BitSet: its numbers go from 0 to {self.limit - 1}")
+    }
+    while self.words.len() <= n >> 6 {
+      self.words.push(0)
+    }
+  }
+}
+
+// The bits of word `i` that stand for the numbers from `a` up to `b`.
+private fn part_of_word(i: Int, a: Int, b: Int) -> Int {
+  let low = a > i * 64 ? first_ones(a - i * 64) : 0
+  let high = b < (i + 1) * 64 ? first_ones(b - i * 64) : FULL
+  high & ~low
+}

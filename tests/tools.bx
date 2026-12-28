@@ -1,0 +1,77 @@
+/*
+  tools.bx: what the tests share: numbers that are random and always the same, and the
+  slow and plain ways to do what the structures do.
+*/
+
+import process
+import sorted.tree.{Tree}
+
+// Numbers that look random, the same ones each time for a seed.
+type Random {
+  state: Int
+  n: Int = 0
+
+  // The next one goes in `n`: 0 up to `end`, which is left out.
+  var fn next(self, end: Int) {
+    var x = self.state
+    x = x ^ (x << 13)
+    x = x ^ ((x >> 7) & 0x1FFFFFFFFFFFFFF)
+    x = x ^ (x << 17)
+    self.state = x
+    self.n = ((x >> 1) & 0x3FFFFFFFFFFFFFFF) % end
+  }
+}
+
+// Why a piece of work stopped its process.
+fn stopped(work: fn()) -> String {
+  let p = spawn work()
+  match p.wait() {
+    Crashed(message) -> message
+    _ -> "it went on"
+  }
+}
+
+/*
+  Is a tree in good order inside? Its counts are right, no leaf or branch is too long or
+  too short, and the leaves name the ones beside them.
+*/
+fn check_tree[K, V](t: Tree[K, V]) {
+  if t.keys.len() == 0 {
+    assert_eq(t.count, 0)
+    return
+  }
+  assert_eq(check_below(t, t.root, t.levels, true), t.count)
+
+  var leaf = 0
+  var before = -1
+  var total = 0
+  while leaf >= 0 {
+    assert_eq(t.before[leaf], before)
+    assert_eq(t.keys[leaf].len(), t.values[leaf].len())
+    total += t.keys[leaf].len()
+    before = leaf
+    leaf = t.after[leaf]
+  }
+  assert_eq(before, t.last)
+  assert_eq(total, t.count)
+}
+
+// The entries under a node, counted one leaf at a time.
+fn check_below[K, V](t: Tree[K, V], id: Int, levels: Int, last: Bool) -> Int {
+  if levels == 0 {
+    let n = t.keys[id].len()
+    assert(n <= t.width(), "a leaf has {n} entries")
+    assert(last or n >= t.width() / 4, "a leaf has only {n} entries")
+    return n
+  }
+  let size = t.sizes[id]
+  assert(size >= 2 and size <= t.width(), "a branch has {size} children")
+  var total = 0
+  for i in 0..size {
+    let slot = id * t.stride() + i
+    let n = check_below(t, t.kids[slot], levels - 1, last and i == size - 1)
+    assert_eq(t.counts[slot], n)
+    total += n
+  }
+  total
+}

@@ -1,0 +1,8 @@
+/*
+  sorted/entry.bx: a key and its value, together.
+*/
+
+type Entry[K, V] {
+  key: K
+  value: V
+}

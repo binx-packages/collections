@@ -1,0 +1,187 @@
+/*
+  radix_tree_test.bx: RadixTree, against a Map and a sorted List.
+*/
+
+import collections.{Entry, RadixTree}
+import tests.tools.{Random}
+
+/*
+  Is a tree in good order inside? Every node has a way down that its text spells, a value
+  or two children, and what is free isn't used.
+*/
+fn check(t: RadixTree[Int]) {
+  var values = 0
+  var nodes = 0
+  var next = [0]
+  while next.len() > 0 {
+    let node = next.pop() ?? 0
+    nodes += 1
+    let valued = t.values_at[node] >= 0
+    if valued {
+      values += 1
+      assert_eq(t.owners[t.values_at[node]], node)
+      assert_eq(t.texts[node].len(), t.ends[node])
+    }
+    assert(node == 0 or valued or t.kids[node].len() > 1)
+    var last = -1
+    for k in t.kids[node] {
+      let kid = k >> 8
+      assert(k & 255 > last)
+      last = k & 255
+      assert(t.ends[kid] > t.ends[node])
+      assert_eq(t.texts[kid].byte(t.ends[node]), last)
+      for i in 0..t.ends[node] {
+        assert_eq(t.texts[kid].byte(i), t.texts[node].byte(i))
+      }
+      next.push(kid)
+    }
+    // Its text is one of the keys, not one that was removed.
+    assert(node == 0 or t.has(t.texts[node]), "a node still has the text {t.texts[node]}")
+  }
+  assert_eq(values, t.len())
+  assert_eq(nodes + t.free.len(), t.texts.len())
+}
+
+fn some_key(r0: Random, letters: String, longest: Int) -> String {
+  var r = r0
+  r.next(longest + 1)
+  var out = ""
+  for _i in 0..r.n {
+    r.next(letters.len())
+    out += letters.slice(r.n, r.n + 1)
+  }
+  out
+}
+
+fn compare(t: RadixTree[Int], model: Map[String, Int], text: String) {
+  var keys = model.keys()
+  keys.sort()
+  var under: List[Entry[String, Int]] = []
+  var along: List[Entry[String, Int]] = []
+  for k in keys {
+    if k.starts_with(text) {
+      under.push(Entry(k, model[k] ?? -1))
+    }
+    if text.starts_with(k) {
+      along.push(Entry(k, model[k] ?? -1))
+    }
+  }
+  assert_eq(t.keys(), keys)
+  assert_eq(t.under(text), under)
+  assert_eq(t.count_under(text), under.len())
+  assert_eq(t.some_under(text, 2), under.len() > 2 ? under.slice(0, 2) : under)
+  assert_eq(t.prefixes(text), along)
+  assert_eq(t.longest_prefix(text), along.last())
+  assert_eq(t.first() ?? Entry("", -1), keys.len() == 0 ? Entry("", -1) : Entry(keys[0], model[keys[0]] ?? -1))
+  assert_eq((t.last() ?? Entry("", -1)).key, keys.last() ?? "")
+}
+
+fn random_changes(seed: Int, letters: String, longest: Int, steps: Int) {
+  var t: RadixTree[Int] = RadixTree()
+  var model: Map[String, Int] = {}
+  var r = Random(seed)
+  for step in 0..steps {
+    r.next(100)
+    let what = r.n
+    let key = some_key(r, letters, longest)
+    let growing = (step * 4 / steps) % 2 == 0
+    if what < (growing ? 65 : 25) {
+      t.put(key, step)
+      model[key] = step
+    } else if what < 90 {
+      t.remove(key)
+      model.remove(key)
+    } else if what < 98 {
+      t.change(key, 7, fn(n) => n + 1)
+      model[key] = (model[key] ?? 7) + 1
+    } else {
+      let start = key.slice(0, key.len() / 2 + 1 < key.len() ? key.len() / 2 + 1 : key.len())
+      if start.len() > 1 {
+        t.remove_under(start)
+        for k in model.keys() {
+          if k.starts_with(start) {
+            model.remove(k)
+          }
+        }
+      }
+    }
+    assert_eq(t.len(), model.len())
+    assert_eq(t.get(key), model[key])
+    assert_eq(t.has(key), model.has(key))
+    if step % 20 == 0 {
+      check(t)
+      compare(t, model, some_key(r, letters, longest))
+    }
+  }
+  for k in model.keys() {
+    t.remove(k)
+  }
+  assert_eq(t.len(), 0)
+  assert_eq(t.keys(), [])
+  assert_eq(t.last(), none)
+  assert_eq(t.kids[0].len(), 0)
+}
+
+fn test_random_changes() {
+  random_changes(1, "ab", 8, 4_000)
+  random_changes(2, "abcdefghijklmnopqrstuvwxyz", 3, 4_000)
+  random_changes(3, "a", 40, 1_000)
+}
+
+fn test_phone_prefixes() {
+  let rates = RadixTree.of({"+1": 2, "+1514": 1, "+1418": 1, "+1438": 1, "+33": 9})
+  assert_eq(rates.longest_prefix("+15145550100"), Entry("+1514", 1))
+  assert_eq(rates.longest_prefix("+16135550100"), Entry("+1", 2))
+  assert_eq(rates.longest_prefix("+4420"), none)
+  assert_eq(rates.prefixes("+14185550100"), [Entry("+1", 2), Entry("+1418", 1)])
+  assert_eq(rates.under("+14"), [Entry("+1418", 1), Entry("+1438", 1)])
+  assert_eq(rates.under("+15149"), [])
+  assert_eq(rates.keys(), ["+1", "+1418", "+1438", "+1514", "+33"])
+  assert_eq(rates.values(), [2, 1, 1, 1, 9])
+  assert_eq(rates.entries().len(), 5)
+  assert_eq(rates.to_map().keys(), rates.keys())
+}
+
+// É and È share their first byte: a key parts in the middle of a letter, and comes back whole.
+fn test_letters_of_two_bytes() {
+  var t: RadixTree[String] = RadixTree()
+  for city in ["Montréal", "Montrèal", "Lévis", "Laval", "L"] {
+    t.put(city, "{city}!")
+  }
+  assert_eq(t.keys(), ["L", "Laval", "Lévis", "Montrèal", "Montréal"])
+  assert_eq(t.under("Montr").len(), 2)
+  assert_eq(t.get("Montréal"), "Montréal!")
+  assert_eq(t.longest_prefix("Lévis, Quebec"), Entry("Lévis", "Lévis!"))
+  t.remove("Montrèal")
+  assert_eq(t.under("Montr"), [Entry("Montréal", "Montréal!")])
+}
+
+fn test_the_empty_key() {
+  var t: RadixTree[Int] = RadixTree()
+  assert_eq(t.first(), none)
+  assert_eq(t.longest_prefix("/menu"), none)
+  t.put("", 1)
+  assert_eq(t.longest_prefix("/menu"), Entry("", 1))
+  assert_eq(t.last(), Entry("", 1))
+  t.put("/", 2)
+  t.remove("")
+  assert_eq(t.keys(), ["/"])
+  t.clear()
+  assert_eq(t.len(), 0)
+  t.put("again", 1)
+  assert_eq(t.keys(), ["again"])
+}
+
+// Three thousand keys, each one the start of the next: nothing here calls itself.
+fn test_a_long_chain() {
+  var t: RadixTree[Int] = RadixTree()
+  let long = "a".repeat(3_000)
+  for i in 1..3_001 {
+    t.put(long.slice(0, i), i)
+  }
+  assert_eq(t.len(), 3_000)
+  assert_eq(t.longest_prefix(long + "b"), Entry(long, 3_000))
+  assert_eq(t.count_under("aaa"), 2_998)
+  t.remove_under("aa")
+  assert_eq(t.keys(), ["a"])
+}

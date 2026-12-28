@@ -1,0 +1,143 @@
+/*
+  sorted_set_test.bx: SortedSet, against a sorted List.
+*/
+
+import collections.{SortedSet}
+import tests.tools.{Random, check_tree}
+
+fn some_items(seed: Int, n: Int, span: Int) -> List[Int] {
+  var out: List[Int] = []
+  var r = Random(seed)
+  for _i in 0..n {
+    r.next(span)
+    out.push(r.n)
+  }
+  out
+}
+
+// Sorted, each one once.
+fn plain(items: List[Int]) -> List[Int] {
+  var sorted = items
+  sorted.sort()
+  var out: List[Int] = []
+  for i in sorted {
+    if out.len() == 0 or out[out.len() - 1] != i {
+      out.push(i)
+    }
+  }
+  out
+}
+
+fn test_items_are_sorted_and_once() {
+  let items = some_items(1, 3_000, 2_000)
+  var s = SortedSet.of(items)
+  let wanted = plain(items)
+  assert_eq(s.items(), wanted)
+  assert_eq(s.len(), wanted.len())
+  assert_eq(s.first(), wanted.first())
+  assert_eq(s.last(), wanted.last())
+  check_tree(s.tree)
+  for i in 0..wanted.len() {
+    assert_eq(s.at(i), wanted[i])
+    assert_eq(s.position(wanted[i]), i)
+  }
+  for i in items {
+    s.remove(i)
+    assert(not s.has(i))
+  }
+  assert_eq(s.len(), 0)
+  assert_eq(s.first(), none)
+  assert_eq(s.position(5), none)
+  s.remove_first()
+  s.remove_last()
+}
+
+fn test_the_nearest() {
+  let closed = SortedSet.of(["2026-12-25", "2026-07-01", "2026-06-24"])
+  assert_eq(closed.ceiling("2026-07-01"), "2026-07-01")
+  assert_eq(closed.higher("2026-07-01"), "2026-12-25")
+  assert_eq(closed.floor("2026-12-24"), "2026-07-01")
+  assert_eq(closed.lower("2026-07-01"), "2026-06-24")
+  assert_eq(closed.higher("2026-12-25"), none)
+}
+
+fn test_ranges_and_cursors() {
+  var s: SortedSet[Int] = SortedSet(width: 16)
+  for i in 0..100 {
+    s.add(i)
+  }
+  assert_eq(s.from(97).keys(), [97, 98, 99])
+  assert_eq(s.after(97).keys(), [98, 99])
+  assert_eq(s.before(2).keys(), [0, 1])
+  assert_eq(s.through(2).keys(), [0, 1, 2])
+  assert_eq(s.backwards().limit(2).keys(), [99, 98])
+  var n = 0
+  var c = s.cursor()
+  while c.here() {
+    n += c.key()
+    c.next()
+  }
+  assert_eq(n, 4_950)
+
+  s.remove_between(10, 90)
+  assert_eq(s.len(), 20)
+  s.keep(fn(i) => i % 5 == 0)
+  assert_eq(s.items(), [0, 5, 90, 95])
+  s.remove_first()
+  s.remove_last()
+  assert_eq(s.items(), [5, 90])
+  s.clear()
+  assert_eq(s.items(), [])
+}
+
+fn test_two_sets() {
+  let xs = plain(some_items(2, 600, 1_000))
+  let ys = plain(some_items(3, 600, 1_000))
+  let a = SortedSet.of(xs)
+
+  // The same set, whether the other one has an order of its own or not.
+  var upside_down: SortedSet[Int] = SortedSet(order: fn(a: Int, b: Int) => a > b)
+  upside_down.add_all(ys)
+  assert_eq(upside_down.first(), ys.last())
+
+  for b in [SortedSet.of(ys), upside_down] {
+    var both: List[Int] = []
+    var only_a: List[Int] = []
+    for x in xs {
+      if ys.contains(x) {
+        both.push(x)
+      } else {
+        only_a.push(x)
+      }
+    }
+    var one: List[Int] = only_a
+    for y in ys {
+      if not xs.contains(y) {
+        one.push(y)
+      }
+    }
+    var either = one
+    for x in both {
+      either.push(x)
+    }
+    assert_eq(a.union(b).items(), plain(either))
+    assert_eq(a.intersect(b).items(), both)
+    assert_eq(a.diff(b).items(), only_a)
+    assert_eq(a.symmetric_diff(b).items(), plain(one))
+    assert(a.has_any(b))
+    assert(not a.has_all(b))
+    assert(a.union(b).has_all(b))
+    assert(not a.diff(b).has_any(b))
+    assert(a.intersect(b).same_as(b.intersect(a)))
+    assert(not a.same_as(b))
+  }
+}
+
+fn test_one_set_goes_on_after_the_other() {
+  let a = SortedSet.of([1, 2, 5, 6])
+  let b = SortedSet.of([2, 3])
+  assert_eq(a.union(b).items(), [1, 2, 3, 5, 6])
+  assert_eq(b.union(a).items(), [1, 2, 3, 5, 6])
+  assert_eq(a.diff(b).items(), [1, 5, 6])
+  assert_eq(b.symmetric_diff(a).items(), [1, 3, 5, 6])
+}

@@ -1,0 +1,102 @@
+/*
+  hashed/marks.bx: which places of a long list are taken, and how many are taken before
+  any of them.
+
+  64 places are the bits of one Int, and `sums` is a Fenwick tree over those: sums[i]
+  counts a stretch that ends at word i, so that counting, finding the nth and changing
+  one place take a few steps, also among millions.
+*/
+
+import bits.words.{FULL, count_ones, first_ones, nth_one}
+
+type Marks {
+  words: List[Int] = []
+  sums: List[Int] = []
+
+  // The first `n` places, all taken.
+  fn of(n: Int) -> Marks {
+    var out = Marks()
+    var left = n
+    while left > 0 {
+      out.push_word(left >= 64 ? FULL : first_ones(left))
+      left -= 64
+    }
+    out
+  }
+
+  fn has(self, place: Int) -> Bool {
+    (self.words[place >> 6] >> (place & 63)) & 1 == 1
+  }
+
+  // One more place at the end, taken: `place` is its number.
+  var fn push(self, place: Int) {
+    if place >> 6 == self.words.len() {
+      self.push_word(1)
+      return
+    }
+    self.words[place >> 6] = self.words[place >> 6] | (1 << (place & 63))
+    self.count_in(place >> 6, 1)
+  }
+
+  // A taken place becomes free.
+  var fn free(self, place: Int) {
+    self.words[place >> 6] = self.words[place >> 6] & ~(1 << (place & 63))
+    self.count_in(place >> 6, -1)
+  }
+
+  // Forgets the places from `place` on. None of them is taken.
+  var fn truncate(self, place: Int) {
+    self.words.truncate((place + 63) >> 6)
+    self.sums.truncate((place + 63) >> 6)
+  }
+
+  // How many places are taken before this one.
+  fn before(self, place: Int) -> Int {
+    var n = count_ones(self.words[place >> 6] & first_ones(place & 63))
+    var i = place >> 6
+    while i > 0 {
+      n += self.sums[i - 1]
+      i = i & (i - 1)
+    }
+    n
+  }
+
+  // The place that is taken after `n` others that are.
+  fn nth(self, n: Int) -> Int {
+    var at = 0
+    var left = n
+    var step = 1
+    while step * 2 <= self.sums.len() {
+      step *= 2
+    }
+    while step > 0 {
+      if at + step <= self.sums.len() and self.sums[at + step - 1] <= left {
+        at += step
+        left -= self.sums[at - 1]
+      }
+      step /= 2
+    }
+    at * 64 + nth_one(self.words[at], left)
+  }
+
+  private var fn count_in(self, word: Int, n: Int) {
+    var i = word + 1
+    while i <= self.sums.len() {
+      self.sums[i - 1] += n
+      i += i & (0 - i)
+    }
+  }
+
+  // sums[i] counts words i - (the lowest bit of i + 1) + 1 to i.
+  private var fn push_word(self, word: Int) {
+    let i = self.sums.len() + 1
+    var sum = count_ones(word)
+    var j = i - 1
+    while j > i - (i & (0 - i)) {
+      sum += self.sums[j - 1]
+      j = j & (j - 1)
+    }
+    self.words.push(word)
+    self.sums.push(sum)
+  }
+}

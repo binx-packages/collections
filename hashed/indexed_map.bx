@@ -1,0 +1,365 @@
+/*
+  hashed/indexed_map.bx: a map whose entries also have a number.
+*/
+
+import hashed.marks.{Marks}
+import sorted.entry.{Entry}
+
+/*
+  A Map that also knows its order: its first and last entry, entry number 40, the number
+  of a key. A plain Map keeps the order its keys arrived in too, and is smaller: use this
+  one when you need the numbers, the ends, or another order.
+
+    var recent: IndexedMap[String, Int] = IndexedMap()
+    recent.put("/menu", 12)
+    recent.move_to_end("/menu")
+    recent.first()                               // the one nobody asked for the longest
+
+  Finding, adding, removing and moving to the end cost the same with ten entries or a
+  million. insert_at() and the sorts go through all of them.
+*/
+type IndexedMap[K: Key, V] {
+  slots: Map[K, Int] = {}
+
+  // Entry by entry, in order. A removed one leaves its slot free, until half of them are.
+  slot_keys: List[K] = []
+  slot_values: List[V] = []
+
+  // Which slots are taken. Empty while all are.
+  marks: Marks = Marks()
+
+  // Two equal maps can have different free slots: this field makes `==` an error.
+  no_equals: (fn())? = none
+
+  // From a Map, in its order. to_map() goes back.
+  fn of(map: Map[K, V]) -> IndexedMap[K, V] {
+    var out: IndexedMap[K, V] = IndexedMap()
+    let values = map.values()
+    var i = 0
+    for k in map.keys() {
+      out.put(k, values[i])
+      i += 1
+    }
+    out
+  }
+
+  // ---------------------------------------------------------------- one entry
+
+  fn len(self) -> Int {
+    self.slots.len()
+  }
+
+  fn has(self, key: K) -> Bool {
+    self.slots.has(key)
+  }
+
+  fn get(self, key: K) -> V? {
+    match self.slots[key] {
+      some(slot) -> self.slot_values[slot]
+      none -> none
+    }
+  }
+
+  // Adds the key at the end, or replaces its value where it is.
+  var fn put(self, key: K, value: V) {
+    match self.slots[key] {
+      some(slot) -> {
+        self.slot_values[slot] = value
+      }
+      none -> self.push(key, value)
+    }
+  }
+
+  /*
+    Changes a value where it is: visits.change("/menu", 0, fn(n) => n + 1). A missing key
+    starts from `missing`. A list or a Map inside is changed in place, where taking it
+    out with get() and putting it back would copy it.
+  */
+  var fn change(self, key: K, missing: V, f: fn(V) -> V) {
+    let slot = self.slots[key] ?? -1
+    if slot < 0 {
+      self.push(key, f(missing))
+      return
+    }
+    // The value goes to the end of the list and comes back, so that `f` gets the only copy.
+    let last = self.slot_values.len() - 1
+    if slot < last {
+      self.slot_values.push(self.slot_values[slot])
+      self.slot_values[slot] = self.slot_values[last]
+      self.slot_values[slot] = f(self.slot_values.remove_at(last + 1))
+    } else {
+      self.slot_values.push(f(self.slot_values.remove_at(last)))
+    }
+  }
+
+  // Removes the key; the others keep their order. One that isn't there changes nothing.
+  var fn remove(self, key: K) {
+    let slot = self.slots[key] ?? -1
+    if slot < 0 {
+      return
+    }
+    self.slots.remove(key)
+    let last = self.slot_keys.len() - 1
+    if slot == last {
+      self.drop_last()
+      return
+    }
+    if self.marks.words.len() == 0 {
+      self.marks = Marks.of(last + 1)
+    }
+    self.marks.free(slot)
+
+    // A free slot needs something in it: the last entry, so that the removed one goes at once.
+    self.slot_keys[slot] = self.slot_keys[last]
+    self.slot_values[slot] = self.slot_values[last]
+    if self.slots.len() * 2 < self.slot_keys.len() {
+      self.close_up()
+    }
+  }
+
+  // Removes the key and puts the last entry in its place: faster than remove(), when order doesn't matter.
+  var fn swap_remove(self, key: K) {
+    let slot = self.slots[key] ?? -1
+    if slot < 0 {
+      return
+    }
+    self.slots.remove(key)
+    let last = self.slot_keys.len() - 1
+    if slot < last {
+      let moved = self.slot_keys[last]
+      self.slot_keys[slot] = moved
+      self.slot_values[slot] = self.slot_values[last]
+      self.slots[moved] = slot
+    }
+    self.drop_last()
+  }
+
+  // ---------------------------------------------------------------- the ends
+
+  fn first(self) -> Entry[K, V]? {
+    self.at(0)
+  }
+
+  fn last(self) -> Entry[K, V]? {
+    self.at(self.len() - 1)
+  }
+
+  var fn remove_first(self) {
+    match self.key_at(0) {
+      some(k) -> self.remove(k)
+      none -> {}
+    }
+  }
+
+  var fn remove_last(self) {
+    match self.key_at(self.len() - 1) {
+      some(k) -> self.remove(k)
+      none -> {}
+    }
+  }
+
+  // Makes an entry the last one, as if it had been removed and added again.
+  var fn move_to_end(self, key: K) {
+    match self.get(key) {
+      some(value) -> {
+        self.remove(key)
+        self.push(key, value)
+      }
+      none -> {}
+    }
+  }
+
+  // ---------------------------------------------------------------- by number
+
+  // The entry number `i`, from 0. `none` when there aren't that many.
+  fn at(self, i: Int) -> Entry[K, V]? {
+    if i < 0 or i >= self.len() {
+      return none
+    }
+    let slot = self.slot_at(i)
+    Entry(self.slot_keys[slot], self.slot_values[slot])
+  }
+
+  fn key_at(self, i: Int) -> K? {
+    if i < 0 or i >= self.len() {
+      return none
+    }
+    self.slot_keys[self.slot_at(i)]
+  }
+
+  // Which number a key has, from 0.
+  fn position(self, key: K) -> Int? {
+    match self.slots[key] {
+      some(slot) -> self.marks.words.len() == 0 ? slot : self.marks.before(slot)
+      none -> none
+    }
+  }
+
+  /*
+    Puts an entry at number `i`, and moves the rest along. A key that's already there
+    moves. `i` goes from 0 to the length; a number outside goes to that end.
+  */
+  var fn insert_at(self, i: Int, key: K, value: V) {
+    self.remove(key)
+    self.close_up()
+    let at = i < 0 ? 0 : i > self.len() ? self.len() : i
+    self.slot_keys.insert(at, key)
+    self.slot_values.insert(at, value)
+    for slot in at..self.slot_keys.len() {
+      self.slots[self.slot_keys[slot]] = slot
+    }
+  }
+
+  // Keeps the first `n` entries.
+  var fn truncate(self, n: Int) {
+    while self.len() > n and self.len() > 0 {
+      self.remove_last()
+    }
+  }
+
+  // ---------------------------------------------------------------- many
+
+  fn keys(self) -> List[K] {
+    if self.marks.words.len() == 0 {
+      return self.slot_keys
+    }
+    var out: List[K] = []
+    for slot in 0..self.slot_keys.len() {
+      if self.marks.has(slot) {
+        out.push(self.slot_keys[slot])
+      }
+    }
+    out
+  }
+
+  fn values(self) -> List[V] {
+    if self.marks.words.len() == 0 {
+      return self.slot_values
+    }
+    var out: List[V] = []
+    for slot in 0..self.slot_keys.len() {
+      if self.marks.has(slot) {
+        out.push(self.slot_values[slot])
+      }
+    }
+    out
+  }
+
+  fn entries(self) -> List[Entry[K, V]] {
+    let keys = self.keys()
+    let values = self.values()
+    var out: List[Entry[K, V]] = []
+    for i in 0..keys.len() {
+      out.push(Entry(keys[i], values[i]))
+    }
+    out
+  }
+
+  // A plain Map, in the same order.
+  fn to_map(self) -> Map[K, V] {
+    let values = self.values()
+    var out: Map[K, V] = {}
+    var i = 0
+    for k in self.keys() {
+      out[k] = values[i]
+      i += 1
+    }
+    out
+  }
+
+  // Keeps the entries for which `wanted` says yes, and removes the others.
+  var fn keep(self, wanted: fn(K, V) -> Bool) {
+    var out: IndexedMap[K, V] = IndexedMap()
+    let values = self.values()
+    var i = 0
+    for k in self.keys() {
+      if wanted(k, values[i]) {
+        out.push(k, values[i])
+      }
+      i += 1
+    }
+    self.slots = out.slots
+    self.slot_keys = out.slot_keys
+    self.slot_values = out.slot_values
+    self.marks = Marks()
+  }
+
+  var fn clear(self) {
+    self.slots = {}
+    self.slot_keys = []
+    self.slot_values = []
+    self.marks = Marks()
+  }
+
+  // ---------------------------------------------------------------- another order
+
+  // Sorts by a number or a text that `by` gives: visits.sort_by(fn(page, n) => n).
+  var fn sort_by[P: Ordered](self, by: fn(K, V) -> P) {
+    var all = self.entries()
+    all.sort_by(fn(e) => by(e.key, e.value))
+    self.arrange(all)
+  }
+
+  // Sorts by your own rule: does the first entry go before the second?
+  var fn sort_with(self, before: fn(Entry[K, V], Entry[K, V]) -> Bool) {
+    var all = self.entries()
+    all.sort_with(before)
+    self.arrange(all)
+  }
+
+  var fn reverse(self) {
+    var all = self.entries()
+    all.reverse()
+    self.arrange(all)
+  }
+
+  // ---------------------------------------------------------------- inner steps
+
+  private var fn push(self, key: K, value: V) {
+    let slot = self.slot_keys.len()
+    self.slots[key] = slot
+    self.slot_keys.push(key)
+    self.slot_values.push(value)
+    if self.marks.words.len() > 0 {
+      self.marks.push(slot)
+    }
+  }
+
+  // The slot of entry number `i`.
+  private fn slot_at(self, i: Int) -> Int {
+    self.marks.words.len() == 0 ? i : self.marks.nth(i)
+  }
+
+  // Takes the last slot away, and the free ones before it: the last slot is always taken.
+  private var fn drop_last(self) {
+    var end = self.slot_keys.len() - 1
+    if self.marks.words.len() > 0 {
+      self.marks.free(end)
+      while end > 0 and not self.marks.has(end - 1) {
+        end -= 1
+      }
+      self.marks.truncate(end)
+    }
+    self.slot_keys.truncate(end)
+    self.slot_values.truncate(end)
+  }
+
+  // Closes the free slots.
+  private var fn close_up(self) {
+    if self.marks.words.len() > 0 {
+      self.slot_values = self.values()
+      self.slot_keys = self.keys()
+      self.marks = Marks()
+      for slot in 0..self.slot_keys.len() {
+        self.slots[self.slot_keys[slot]] = slot
+      }
+    }
+  }
+
+  private var fn arrange(self, entries: List[Entry[K, V]]) {
+    self.clear()
+    for e in entries {
+      self.push(e.key, e.value)
+    }
+  }
+}

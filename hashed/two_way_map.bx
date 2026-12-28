@@ -1,0 +1,101 @@
+/*
+  hashed/two_way_map.bx: a map that can be read from both sides.
+*/
+
+/*
+  Pairs that are found by either side: a city and its code, a user and their session. In
+  PHP you'd keep two arrays, array_flip() of each other.
+
+    var airports: TwoWayMap[String, String] = TwoWayMap()
+    airports.put("YUL", "Montreal")
+    airports.get("YUL")                          // Montreal
+    airports.key_of("Montreal")                  // YUL
+
+  A value belongs to one key: put() with a value that another key has takes it from
+  that key, which goes. Ask has_value() first when that would be a mistake.
+*/
+type TwoWayMap[A: Key, B: Key] {
+  there: Map[A, B] = {}
+  back: Map[B, A] = {}
+
+  // From a Map. When two keys have the same value, the later one keeps it.
+  fn of(pairs: Map[A, B]) -> TwoWayMap[A, B] {
+    var out: TwoWayMap[A, B] = TwoWayMap()
+    for a in pairs.keys() {
+      match pairs[a] {
+        some(b) -> out.put(a, b)
+        none -> {}
+      }
+    }
+    out
+  }
+
+  fn len(self) -> Int {
+    self.there.len()
+  }
+
+  fn has(self, key: A) -> Bool {
+    self.there.has(key)
+  }
+
+  fn has_value(self, value: B) -> Bool {
+    self.back.has(value)
+  }
+
+  fn get(self, key: A) -> B? {
+    self.there[key]
+  }
+
+  fn key_of(self, value: B) -> A? {
+    self.back[value]
+  }
+
+  // A pair. What either side was paired with before goes.
+  var fn put(self, key: A, value: B) {
+    self.remove(key)
+    self.remove_value(value)
+    self.there[key] = value
+    self.back[value] = key
+  }
+
+  // Removes the pair of a key.
+  var fn remove(self, key: A) {
+    match self.there[key] {
+      some(value) -> {
+        self.there.remove(key)
+        self.back.remove(value)
+      }
+      none -> {}
+    }
+  }
+
+  // Removes the pair of a value.
+  var fn remove_value(self, value: B) {
+    match self.back[value] {
+      some(key) -> self.remove(key)
+      none -> {}
+    }
+  }
+
+  fn keys(self) -> List[A] {
+    self.there.keys()
+  }
+
+  fn values(self) -> List[B] {
+    self.there.values()
+  }
+
+  // The same pairs, with the values as keys.
+  fn flip(self) -> TwoWayMap[B, A] {
+    TwoWayMap(self.back, self.there)
+  }
+
+  fn to_map(self) -> Map[A, B] {
+    self.there
+  }
+
+  var fn clear(self) {
+    self.there = {}
+    self.back = {}
+  }
+}
