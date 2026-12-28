@@ -2,7 +2,7 @@
   sorted_map_test.bx: SortedMap, its ranges and its cursors, against a sorted List and a Map.
 */
 
-import collections.{Entry, SortedMap, Sortable, sorted, to_map}
+import collections.{Entry, Heap, PriorityQueue, SortedMap, SortedSet, Sortable, sorted, to_map}
 import tests.tools.{Random, check_tree, stopped}
 import time
 
@@ -313,6 +313,40 @@ fn test_a_cursor_walks_the_map_as_it_was() {
 }
 
 // ================================================================ many at once
+
+// A rule that contradicts itself loses keys, but can't stop the program or go on for ever.
+fn test_an_order_that_makes_no_sense() {
+  for rule in [fn(a: Int, b: Int) => (a * 7 + b * 13) % 3 == 0, fn(_a: Int, _b: Int) => true, fn(a: Int, b: Int) => (a ^ b) % 2 == 1] {
+    var m: SortedMap[Int, Int] = SortedMap(order: rule, width: 16)
+    var s: SortedSet[Int] = SortedSet(order: rule)
+    var h: Heap[Int] = Heap(order: rule)
+    var q: PriorityQueue[Int, Int] = PriorityQueue(order: rule)
+    var r = Random(5)
+    for step in 0..3_000 {
+      r.next(500)
+      m.put(r.n, step)
+      m.remove(r.n / 2)
+      m.remove_between(r.n, r.n + 3)
+      s.add(r.n)
+      s.remove(r.n + 1)
+      h.push(r.n)
+      h.replace_first(step)
+      q.put(r.n, step)
+      q.remove(r.n / 2)
+      let _nearest = m.floor(r.n)
+      assert_eq(m.from(r.n).before(r.n + 9).keys().len(), m.from(r.n).before(r.n + 9).len())
+      if step % 3 == 0 {
+        m.remove_first()
+        h.remove_first()
+        q.remove_first()
+      }
+    }
+    assert_eq(m.keys().len(), m.len())
+    assert_eq(s.union(s).len() >= 0, true)
+    assert_eq(h.sorted().len(), h.len())
+    assert_eq(q.keys().len(), q.len())
+  }
+}
 
 fn test_keep_and_remove_between() {
   var m: SortedMap[Int, String] = SortedMap(width: 16)

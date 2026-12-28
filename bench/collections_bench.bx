@@ -3,12 +3,14 @@
   with 1,000 and 1,000,000 of them.
 
     binx run bench/collections_bench.bx
+    binx run bench/collections_bench.bx memory        // what they take, in bytes for each entry
 
   go/main.go and rust/src/main.rs do the same work, on the same numbers and texts.
   README.md has the results.
 */
 
 import collections.{BitSet, Deque, Heap, IndexedMap, PriorityQueue, RadixTree, SortedMap, Slab}
+import os
 import process
 import time
 
@@ -287,6 +289,11 @@ fn say_memory(what: String, n: Int, before: Int) -> Int {
 }
 
 fn main() {
+  // On its own, as what the others gave back would count too.
+  if os.args().contains("memory") {
+    memory(1_000_000)
+    return
+  }
   for n in [1_000, 1_000_000] {
     let keys = numbers(n)
     let words = texts(n)
@@ -299,6 +306,5 @@ fn main() {
       c = others(c, keys, words)
     }
     c.say()
-    memory(n)
   }
 }

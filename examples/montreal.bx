@@ -1,0 +1,162 @@
+/*
+  montreal.bx: a morning in a Montreal café, with each of the structures.
+
+    cd examples
+    binx run montreal.bx
+*/
+
+import collections.{BitSet, Deque, Entry, Heap, IndexedMap, MultiMap, PriorityQueue, RadixTree, RingBuffer, Set, Slab, Sortable, SortedMap, SortedSet, TwoWayMap, sorted, to_map}
+import json
+
+// A type of yours goes in a sorted map once it says which of two comes first.
+type Table implements Sortable[Table] {
+  floor: Int
+  number: Int
+
+  fn before(self, other: Table) -> Bool {
+    self.floor != other.floor ? self.floor < other.floor : self.number < other.number
+  }
+}
+
+// A type of yours can hold them, as it holds a List.
+type Cafe {
+  line: Deque[String] = Deque()
+  regulars: Set[String] = Set()
+
+  var fn arrives(self, name: String) {
+    self.line.push(name)
+    self.regulars.add(name)
+  }
+
+  var fn serve(self) {
+    self.line.remove_first()
+  }
+}
+
+fn main() -> ! {
+  the_menu()?
+  the_line()
+  the_orders()
+  the_city()
+}
+
+// ================================================================ always in order
+
+fn the_menu() -> ! {
+  print("The menu")
+  var prices: SortedMap[String, Int] = SortedMap()
+  prices.put("latte", 525)
+  prices.put("croissant", 350)
+  prices.put("mocha", 600)
+  prices.put("bagel", 300)
+  prices.change("latte", 0, fn(cents) => cents + 25)
+  for e in prices.entries() {
+    print("  {e.key}: {e.value}")
+  }
+  print("  from c to m: {prices.from("c").before("m").keys().join(", ")}")
+  print("  as JSON: {json.encode(to_map(prices))}")
+
+  let read: Map[String, Int] = json.decode('{"tea":275,"cookie":225}')?
+  print("  read from JSON, and sorted: {sorted(read).keys().join(", ")}")
+
+  // The first day from today on that isn't closed: the nearest in a set of days.
+  let closed = SortedSet.of(["2026-06-24", "2026-07-01", "2026-12-25"])
+  print("  next closed day: {closed.ceiling("2026-06-30") ?? "none"}")
+
+  // Tables, in an order of their own.
+  let tables = SortedMap.of([Entry(Table(1, 4), "Ana"), Entry(Table(0, 9), "Luc"), Entry(Table(1, 2), "Eva")])
+  print("  tables: {tables.values().join(", ")}")
+}
+
+// ================================================================ who's next
+
+fn the_line() {
+  print("The line")
+  var cafe = Cafe()
+  for name in ["Ana", "Luc", "Ana", "Eva"] {
+    cafe.arrives(name)
+  }
+  cafe.serve()
+  print("  {cafe.line.len()} waiting, next is {cafe.line.first() ?? "nobody"}")
+  print("  regulars: {cafe.regulars.items().join(", ")}")
+
+  // The smallest number goes first, and it can change.
+  var kitchen: PriorityQueue[String, Int] = PriorityQueue()
+  kitchen.put("order 17", 20)
+  kitchen.put("order 18", 10)
+  kitchen.put("order 19", 15)
+  kitchen.put("order 17", 5)
+  while kitchen.len() > 0 {
+    print("  cook {kitchen.first() ?? ""}")
+    kitchen.remove_first()
+  }
+
+  // The three largest, whatever the number of orders.
+  var largest: Heap[Int] = Heap()
+  for cents in [1_250, 400, 3_300, 875, 2_100] {
+    largest.push(cents)
+    if largest.len() > 3 {
+      largest.remove_first()
+    }
+  }
+  print("  the largest orders: {json.encode(largest.sorted())}")
+
+  var log: RingBuffer[String] = RingBuffer.of_size(2)
+  for what in ["open", "coffee", "milk"] {
+    log.push(what)
+  }
+  print("  the last things done: {log.to_list().join(", ")}")
+}
+
+// ================================================================ several to one, and numbers
+
+fn the_orders() {
+  print("The orders")
+  var orders: MultiMap[String, Int] = MultiMap()
+  orders.add("Ana", 17)
+  orders.add("Luc", 18)
+  orders.add("Ana", 19)
+  print("  of Ana: {json.encode(orders.get("Ana"))}")
+
+  // The last pages seen, the newest at the end: a cache that forgets the oldest.
+  var pages: IndexedMap[String, String] = IndexedMap()
+  for page in ["/menu", "/about", "/menu", "/hours"] {
+    pages.put(page, "<h1>{page}</h1>")
+    pages.move_to_end(page)
+    if pages.len() > 2 {
+      pages.remove_first()
+    }
+  }
+  print("  in the cache: {pages.keys().join(", ")}")
+
+  var seats = BitSet()
+  seats.add_range(1, 5)
+  seats.remove(3)
+  print("  taken: {json.encode(seats.items())}, the next free one is {seats.next_free(1)}")
+
+  var players: Slab[String] = Slab()
+  let ana = players.next_id()
+  players.add("Ana")
+  players.remove(ana)
+  players.add("Luc")
+  print("  Ana's number still says {players.get(ana) ?? "nobody"}")
+}
+
+// ================================================================ found by the start, or from the other side
+
+fn the_city() {
+  print("The city")
+  var areas: RadixTree[String] = RadixTree()
+  areas.put("+1", "North America")
+  areas.put("+1514", "Montreal")
+  areas.put("+1418", "Quebec")
+  for number in ["+15145550100", "+16135550100"] {
+    match areas.longest_prefix(number) {
+      some(e) -> print("  {number}: {e.value}")
+      none -> print("  {number}: unknown")
+    }
+  }
+
+  let airports = TwoWayMap.of({"YUL": "Montreal", "YQB": "Quebec"})
+  print("  YUL is {airports.get("YUL") ?? ""}, Quebec is {airports.key_of("Quebec") ?? ""}")
+}

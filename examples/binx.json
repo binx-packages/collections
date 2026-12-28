@@ -1,0 +1,4 @@
+{
+  "name": "collections_examples",
+  "dependencies": {"collections": ".."}
+}

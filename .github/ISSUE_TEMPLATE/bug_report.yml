@@ -1,12 +1,12 @@
 name: 🐞 Bug report
-description: "Something the humanize package does wrong"
+description: "Something the collections package does wrong"
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a problem with humanize (sizes, times, numbers and money as people write them, for BinX). If it looks like a problem in BinX itself, report it in binx-lang/compiler instead.
+        Thanks for reporting a problem with collections (sorted maps and sets, queues, heaps and other data structures, for BinX). If it looks like a problem in BinX itself, report it in binx-lang/compiler instead.
 
   - type: textarea
     id: happened
@@ -37,7 +37,7 @@ body:
   - type: input
     id: package
     attributes:
-      label: humanize version
+      label: collections version
       description: The version in your binx.lock.
     validations:
       required: true
