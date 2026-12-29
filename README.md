@@ -1,6 +1,6 @@
 # collections
 
-The data structures [BinX](https://binx-lang.org) doesn't have built in: sorted maps and sets, queues, heaps, sets of bits, trees of texts. PHP does nearly everything with one array; here each job has a structure that does it quickly, also with a million entries.
+The data structures [BinX](https://binx-lang.org) doesn't have built in: sorted maps and sets, queues, heaps, sets of bits, trees of texts. Each job has a structure that does it quickly, also with a million entries.
 
 ```binx
 import collections.{SortedMap}
